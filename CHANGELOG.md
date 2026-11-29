@@ -7,6 +7,18 @@ The catalog now always publishes both the stock effort variants and their
 (`options.mode`, `OPENCODE_DEVIN_VARIANTS`): current opencode does not deliver
 `plugins[].options` to plugins, so they silently did nothing.
 
+### Fixed
+
+- **JWT rotation before expiry.** The server's `user_jwt` lives ~15 min, not
+  24; the client cached it for 20 and only refreshed on HTTP 401. Long sessions
+  started failing at ~15 min with `unauthenticated / an internal error
+  occurred`. Expiry now comes from the JWT `exp` claim (90 s safety margin,
+  12 min fallback) and cached tokens are renewed 30 s early.
+- **Auth errors in the EOS trailer now retry.** Cascade returns
+  `code: unauthenticated` in the stream trailer with HTTP 200, so the
+  transport-level 401 retry never fired. Re-mint once and replay when no
+  content was emitted yet (`chat.eos_remint`).
+
 ### Changed
 
 - Every family exposes `#X` and `#X-uncensored`; the suffix is combined with

@@ -458,67 +458,84 @@ export async function* streamChat(
     uncensored: req.uncensored || undefined,
   });
 
-  let res = await post(cascadeHost, "GetChatMessage", body, jwt, true, req.signal, req.headers).catch(async (e) => {
-    if (e.status === 401) { // expired jwt — re-mint and retry once
-      log.warn("chat.401_remint", { modelUid: req.modelUid });
-      creds.invalidate();
-      ({ jwt, cascadeHost } = await creds.jwt());
-      body = encodeChatRequest(req, creds, jwt);
-      return post(cascadeHost, "GetChatMessage", body, jwt, true, req.signal, req.headers);
-    }
-    log.error("chat.post_fail", { modelUid: req.modelUid, err: scrubSecrets(String(e)) });
-    throw e;
-  });
+  // Cascade reports a rejected/expired user_jwt in the EOS trailer with
+  // `code: unauthenticated` while HTTP is 200, so the transport 401 retry
+  // never fires. Re-mint once and replay only when no content was emitted.
+  let reminted = false;
+  for (;;) {
+    const res = await post(cascadeHost, "GetChatMessage", body, jwt, true, req.signal, req.headers).catch(async (e) => {
+      if (e.status === 401 && !reminted) {
+        reminted = true;
+        log.warn("chat.401_remint", { modelUid: req.modelUid });
+        creds.invalidate();
+        ({ jwt, cascadeHost } = await creds.jwt());
+        body = encodeChatRequest(req, creds, jwt);
+        return post(cascadeHost, "GetChatMessage", body, jwt, true, req.signal, req.headers);
+      }
+      log.error("chat.post_fail", { modelUid: req.modelUid, err: scrubSecrets(String(e)) });
+      throw e;
+    });
 
-  let textLen = 0, toolCalls = 0;
-  for await (const { flags, payload } of readFrames(res.body!)) {
-    if (flags & 0x02) { // EOS trailer — JSON error object when present
-      const text = new TextDecoder().decode(payload);
-      if (text.trim() && text !== "{}") {
-        try {
-          const j = JSON.parse(text);
-          if (j.error) {
-            log.error("chat.eos_error", { modelUid: req.modelUid, err: scrubSecrets(text.slice(0, 300)) });
-            yield { type: "error", message: String(j.error.message ?? j.error) };
+    let textLen = 0, toolCalls = 0, retryAuth = false;
+    for await (const { flags, payload } of readFrames(res.body!)) {
+      if (flags & 0x02) { // EOS trailer — JSON error object when present
+        const text = new TextDecoder().decode(payload);
+        if (text.trim() && text !== "{}") {
+          let parsed: any;
+          try { parsed = JSON.parse(text); } catch { parsed = undefined; }
+          const err = parsed?.error;
+          const code = String(err?.code ?? "");
+          const message = String(err?.message ?? (parsed ?? text));
+          if (
+            err && !reminted && textLen === 0 && toolCalls === 0 &&
+            (code === "unauthenticated" || /internal error/i.test(message))
+          ) {
+            log.warn("chat.eos_remint", { modelUid: req.modelUid, code });
+            creds.invalidate();
+            ({ jwt, cascadeHost } = await creds.jwt());
+            body = encodeChatRequest(req, creds, jwt);
+            reminted = true;
+            retryAuth = true;
+            break;
           }
-        } catch {
           log.error("chat.eos_error", { modelUid: req.modelUid, err: scrubSecrets(text.slice(0, 300)) });
-          yield { type: "error", message: text };
+          yield { type: "error", message };
+        }
+        continue;
+      }
+      const msg = decodeMessage(payload);
+      // field 3 = delta_text string (not a submessage)
+      const delta = getString(msg, 3);
+      if (delta) { textLen += delta.length; yield { type: "text", text: delta }; }
+      const think = getString(msg, 9);
+      if (think) yield { type: "thinking", text: think };
+      for (const tc of getSubMessages(msg, 6)) {
+        toolCalls++;
+        const call = {
+          id: getString(tc, 1) ?? crypto.randomUUID(),
+          name: getString(tc, 2),
+          argsDelta: getString(tc, 3),
+        };
+        log.info("chat.tool_call", { modelUid: req.modelUid, id: call.id, name: call.name });
+        yield { type: "tool_call", ...call };
+      }
+      const stop = getScalarNum(msg, 5);
+      if (stop !== undefined) {
+        log.info("chat.finish", {
+          modelUid: req.modelUid, reason: stopReason(stop),
+          textLen, toolCalls, ms: Date.now() - t0,
+        });
+        yield { type: "finish", reason: stopReason(stop) };
+      }
+      const usageBytes = getBytes(msg, 28);
+      if (usageBytes) {
+        const usage = decodeUsage(usageBytes);
+        if (usage) {
+          log.debug("chat.usage", { modelUid: req.modelUid, ...usage });
+          yield { type: "usage", usage };
         }
       }
-      continue;
     }
-    const msg = decodeMessage(payload);
-    // field 3 = delta_text string (not a submessage)
-    const delta = getString(msg, 3);
-    if (delta) { textLen += delta.length; yield { type: "text", text: delta }; }
-    const think = getString(msg, 9);
-    if (think) yield { type: "thinking", text: think };
-    for (const tc of getSubMessages(msg, 6)) {
-      toolCalls++;
-      const call = {
-        id: getString(tc, 1) ?? crypto.randomUUID(),
-        name: getString(tc, 2),
-        argsDelta: getString(tc, 3),
-      };
-      log.info("chat.tool_call", { modelUid: req.modelUid, id: call.id, name: call.name });
-      yield { type: "tool_call", ...call };
-    }
-    const stop = getScalarNum(msg, 5);
-    if (stop !== undefined) {
-      log.info("chat.finish", {
-        modelUid: req.modelUid, reason: stopReason(stop),
-        textLen, toolCalls, ms: Date.now() - t0,
-      });
-      yield { type: "finish", reason: stopReason(stop) };
-    }
-    const usageBytes = getBytes(msg, 28);
-    if (usageBytes) {
-      const usage = decodeUsage(usageBytes);
-      if (usage) {
-        log.debug("chat.usage", { modelUid: req.modelUid, ...usage });
-        yield { type: "usage", usage };
-      }
-    }
+    if (!retryAuth) return;
   }
 }

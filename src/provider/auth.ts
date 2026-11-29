@@ -169,7 +169,28 @@ export async function loginManual(): Promise<LoginFlow> {
 
 // ---------- user_jwt mint ----------
 
-const JWT_TTL_MS = 20 * 60 * 1000; // refresh slightly before ~24min expiry
+// The server's user_jwt expires in ~15min (observed: requests start failing
+// with `unauthenticated / an internal error occurred` at ~15min), NOT 24min.
+// Prefer the JWT's own `exp` with a safety margin; the fallback is shorter
+// than the real TTL so we always rotate before the server rejects us.
+const JWT_TTL_MS = 12 * 60 * 1000;
+const JWT_SKEW_MS = 90 * 1000;
+
+function jwtExpiry(jwt: string): number {
+  try {
+    const part = jwt.split(".")[1];
+    if (!part) return Date.now() + JWT_TTL_MS;
+    const payload = JSON.parse(
+      Buffer.from(part.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8"),
+    );
+    if (typeof payload.exp === "number" && payload.exp * 1000 > Date.now() + JWT_SKEW_MS) {
+      return payload.exp * 1000 - JWT_SKEW_MS;
+    }
+  } catch {
+    // malformed / non-JWT payload — fall back to the conservative TTL
+  }
+  return Date.now() + JWT_TTL_MS;
+}
 
 const VERSION_STRING = "2.0.0";
 
@@ -308,7 +329,7 @@ export async function mintUserJwt(sessionToken: string, host = DEFAULT_CASCADE_H
   return {
     jwt,
     cascadeHost,
-    expiresAt: Date.now() + JWT_TTL_MS,
+    expiresAt: jwtExpiry(jwt),
   };
 }
 
@@ -324,9 +345,9 @@ export class DevinCredentials {
     return this.sessionToken;
   }
 
-  /** Fresh user_jwt, re-minting on expiry. */
+  /** Fresh user_jwt, re-minting before expiry (or when invalidated). */
   async jwt(): Promise<UserJwt> {
-    if (!this.cached || this.cached.expiresAt < Date.now()) {
+    if (!this.cached || this.cached.expiresAt - Date.now() < 30_000) {
       this.cached = await mintUserJwt(this.sessionToken, this.host);
     }
     return this.cached;
