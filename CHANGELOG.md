@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.0] — stable
+
+Stable promotion of the `2.0.0-beta.x` line. Same code as `2.0.0-beta.1`
+plus nothing else; `latest` dist-tag points here on npm. `2.0.0` is a
+**breaking major** vs `0.2.x` (see `2.0.0-beta.0` below). Uncensored mode
+and local-`file:///` docs from `2.0.0-beta.1` are included.
+
 ## [2.0.0-beta.1] — beta
 
 ### Added
