@@ -18,6 +18,29 @@
   - **Block ordering.** `reasoning-end` emitted before `text-start`/
     `tool-input-start`; `text-end`; then `tool-input-end`+`tool-call`.
   - **`topP`/`topK`.** passed through to Cascade `top_p`/`top_k`.
+  - **`abortSignal`.** propagated to `fetch` + streaming; abort → `error`
+    `AbortError` part.
+  - **`headers`.** merged into request (auth/protocol keys not overridable).
+  - **`toolChoice`.** `none`→no tools; `{type:'tool',toolName}`→only that
+    tool; `auto`→all; `required`→tools sent (can't force server choice).
+  - **`stopSequences`.** client-side truncation with holdback (streaming
+    split-safe), finish `stop`.
+  - **Tool results full.** v3 `LanguageModelV3ToolResultOutput`:
+    `text/json/error-text/error-json/execution-denied/content`, string,
+    `output.value`; `is_error` (Cascade field 9) on `role:'tool'`;
+    `LanguageModelV3ToolApprovalResponsePart`; `providerOptions`.
+  - **`LanguageModelV3ProviderTool`** filtered (can't execute server-side).
+
+### Known server-side limits (Cascade wire not verifiable here)
+
+Not faked; ignored safely: `seed`, `presencePenalty`, `frequencyPenalty`
+(no Cascade field), `stopSequences` server-side (done client-side),
+`toolChoice` forcing (`required`/`tool` sent as tools; server picks),
+**`LanguageModelV3FilePart` images/files** (Cascade `field 10 images`
+exists but message layout unverified — no image encoding emitted),
+`LanguageModelV3ReasoningPart` input (not re-sent), `source`/`file`/
+`approval-request` outputs, `providerExecuted`, `dynamic`, `includeRawChunks`,
+`providerOptions` beyond `devin.*`. `tsc --strict` type-compat still passes.
 - **AI-SDK v3 tool streaming order.** `Tool input delta before start`. The
   stream emitted `tool-input-delta` without `tool-input-start`, never emitted
   `tool-input-end`/`tool-call`, and dropped `toolName`. Now per tool call:

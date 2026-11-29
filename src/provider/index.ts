@@ -62,12 +62,29 @@ function safeJson(s: string): unknown {
   try { return JSON.parse(t); } catch { return {}; }
 }
 
-/** tool-result output → plain string for the `tool` prompt (field 3). */
+/** tool-result output → plain string for the `tool` prompt (field 3).
+ *  Full v3 LanguageModelV3ToolResultOutput coverage:
+ *   text→value, json→JSON, error-text→value, error-json→JSON,
+ *   execution-denied→reason/note, content→flatten parts (text/image),
+ *   string passthrough. */
 function outputText(o: any): string {
   if (o == null) return "";
   if (typeof o === "string") return o;
-  if (typeof o.value === "string") return o.value;
-  return JSON.stringify(o.value ?? o);
+  if (Array.isArray(o)) return o.map(outputText).join("\n");
+  const t = o.type;
+  if (t === "execution-denied") return `[execution denied${o.reason ? `: ${o.reason}` : ""}]`;
+  if (t === "content") return (o.value ?? []).map((p: any) =>
+    p?.type === "text" ? p.text : p?.type === "image" ? "[image]" : outputText(p)).join("\n");
+  if (t === "image" || t === "image-data") return "[image]";
+  if (t === "file" || t === "file-data" || t === "media") return `[file${o.mediaType ? ` ${o.mediaType}` : ""}]`;
+  if (o.value !== undefined) return typeof o.value === "string" ? o.value : JSON.stringify(o.value);
+  return JSON.stringify(o);
+}
+/** Is this tool-result output an error variant? (v3 error-text/error-json/denied) */
+function outputIsError(o: any): boolean {
+  if (o == null) return false;
+  const t = o.type;
+  return t === "error-text" || t === "error-json" || t === "execution-denied";
 }
 
 function effortIndex(segs: string[]): number {
@@ -151,6 +168,7 @@ export class CascadeLanguageModel {
             role: "tool",
             toolCallId: m.toolCallId ?? m.tool_call_id,
             content: typeof m.content === "string" ? m.content : outputText(m.content ?? ""),
+            isError: !!m.isError,
           });
         } else {
           for (const p of results) {
@@ -158,8 +176,18 @@ export class CascadeLanguageModel {
               role: "tool",
               toolCallId: p.toolCallId ?? p.tool_call_id ?? m.toolCallId ?? m.tool_call_id,
               content: outputText(p.output ?? p.result ?? p.content ?? ""),
+              isError: outputIsError(p.output ?? p.result),
             });
           }
+        }
+        // v3 tool-approval-response parts — recorded as tool results.
+        for (const p of contentArr.filter((x: any) => x?.type === "tool-approval-response")) {
+          messages.push({
+            role: "tool",
+            toolCallId: p.toolCallId ?? p.approvalId,
+            content: p.approved ? "[approved]" : `[denied${p.reason ? `: ${p.reason}` : ""}]`,
+            isError: p.approved !== true,
+          });
         }
         continue;
       }
@@ -182,6 +210,7 @@ export class CascadeLanguageModel {
             role: "tool",
             toolCallId: p.toolCallId ?? p.tool_call_id,
             content: outputText(p.output ?? p.result ?? p.content ?? ""),
+            isError: outputIsError(p.output ?? p.result),
           });
         }
       }
@@ -227,13 +256,27 @@ export class CascadeLanguageModel {
       ctorEffort: this.effort ?? null,
     });
     const { system, messages } = this.toCascadeMessages(options.prompt ?? []);
-    const tools = (options.tools ?? [])
+    // v3 toolChoice: 'none'→no tools; {type:'tool',toolName}→only that tool;
+    // 'auto'/'required'→all tools (can't force server-side choice; see docs).
+    // provider-defined tools (LanguageModelV3ProviderTool) can't execute
+    // server-side → only type:'function' tools are passed.
+    const toolChoice = options.toolChoice;
+    let tools = (options.tools ?? [])
       .filter((t: any) => t.type === "function")
       .map((t: any) => ({
         name: t.name,
         description: t.description ?? "",
         parameters: JSON.stringify(t.inputSchema ?? {}),
       }));
+    if (toolChoice?.type === "none") tools = [];
+    else if (toolChoice?.type === "tool" && toolChoice.toolName) {
+      tools = tools.filter((t: any) => t.name === toolChoice.toolName);
+    }
+    // v3 stopSequences — applied client-side to generated text (Cascade has no
+    // server stop-list field we can verify).
+    const stopSequences: string[] = Array.isArray(options.stopSequences)
+      ? options.stopSequences.filter((s: any) => typeof s === "string" && s.length > 0)
+      : [];
 
     // Effort resolution order: providerOptions (opencode sets
     // devin.reasoningEffort from the #variant) then constructor effort.
@@ -305,6 +348,8 @@ export class CascadeLanguageModel {
         topP: options.topP,
         topK: options.topK,
         uncensored,
+        signal: options.abortSignal,
+        headers: options.headers,
       },
       this.creds,
     );
@@ -355,7 +400,18 @@ export class CascadeLanguageModel {
     const closeReasoning = function* (): Generator<any> {
       if (reasoningStarted) { reasoningStarted = false; yield { type: "reasoning-end", id: "r1" }; }
     };
+    // client-side stopSequences with holdback so a seq split across chunks
+    // still matches; output before it is emitted, seq + after are dropped.
+    const stopMaxLen = stopSequences.reduce((mx, s) => Math.max(mx, s.length), 0);
+    let stopHit = false;
+    let stopBuf = "";
+    const emitText = function* (s: string): Generator<any> {
+      if (!s) return;
+      if (!textId) { textId = "t1"; yield { type: "text-start", id: textId }; }
+      yield { type: "text-delta", id: textId, delta: s };
+    };
     for await (const d of stream) {
+      if (stopHit && d.type !== "usage" && d.type !== "finish") continue;
       switch (d.type) {
         case "thinking":
           producedChars += d.text.length;
@@ -363,11 +419,28 @@ export class CascadeLanguageModel {
           if (!reasoningStarted) { reasoningStarted = true; yield { type: "reasoning-start", id: "r1" }; }
           yield { type: "reasoning-delta", id: "r1", delta: d.text };
           break;
-        case "text":
+        case "text": {
           producedChars += d.text.length;
-          if (!textId) { yield* closeReasoning(); textId = "t1"; yield { type: "text-start", id: textId }; }
-          yield { type: "text-delta", id: textId, delta: d.text };
+          if (!textId) yield* closeReasoning();
+          if (stopSequences.length === 0) { yield* emitText(d.text); break; }
+          stopBuf += d.text;
+          // earliest stop match in buffer
+          let earliest = -1;
+          for (const s of stopSequences) {
+            const i = stopBuf.indexOf(s);
+            if (i >= 0 && (earliest < 0 || i < earliest)) earliest = i;
+          }
+          if (earliest >= 0) {
+            yield* emitText(stopBuf.slice(0, earliest));
+            stopHit = true; stopBuf = "";
+            break;
+          }
+          const keep = stopMaxLen > 0 ? stopMaxLen - 1 : 0;
+          const safeLen = Math.max(0, stopBuf.length - keep);
+          yield* emitText(stopBuf.slice(0, safeLen));
+          stopBuf = stopBuf.slice(safeLen);
           break;
+        }
         case "tool_call": {
           producedChars += (d.argsDelta ?? "").length;
           const cur = pendingTools.get(d.id) ?? { id: d.id, name: "", args: "" };
@@ -395,6 +468,9 @@ export class CascadeLanguageModel {
           break;
       }
     }
+    // flush any held-back text not part of a stop sequence
+    if (!stopHit && stopBuf) yield* emitText(stopBuf);
+    if (stopHit) finishReason = "stop";
     if (textId) yield { type: "text-end", id: textId };
     yield* closeReasoning();
     // Close every started tool call in arrival order.

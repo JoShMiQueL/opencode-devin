@@ -79,23 +79,30 @@ async function* readFrames(stream: ReadableStream<Uint8Array>): AsyncGenerator<R
   } finally { reader.releaseLock(); }
 }
 
-async function post(host: string, path: string, body: Uint8Array, jwt: string, stream: boolean) {
+async function post(
+  host: string, path: string, body: Uint8Array, jwt: string, stream: boolean,
+  signal?: AbortSignal, extraHeaders?: Record<string, string>,
+) {
   // user_jwt travels inside proto Metadata field 21 — no Authorization header.
+  const base: Record<string, string> = stream
+    ? {
+        "content-type": "application/connect+proto",
+        "connect-protocol-version": "1",
+        "connect-content-encoding": "gzip",
+        "connect-accept-encoding": "gzip",
+      }
+    : {
+        "content-type": "application/proto",
+        "connect-protocol-version": "1",
+        authorization: `Bearer ${jwt}`,
+      };
+  // caller headers merged first; protocol/auth keys can't be overridden
+  const headers = { ...(extraHeaders ?? {}), ...base };
   const res = await fetch(`${host}${RPC_BASE}/${path}`, {
     method: "POST",
-    headers: stream
-      ? {
-          "content-type": "application/connect+proto",
-          "connect-protocol-version": "1",
-          "connect-content-encoding": "gzip",
-          "connect-accept-encoding": "gzip",
-        }
-      : {
-          "content-type": "application/proto",
-          "connect-protocol-version": "1",
-          authorization: `Bearer ${jwt}`,
-        },
+    headers,
     body: stream ? frame(body, true) : body,
+    signal,
   });
   if (!res.ok) {
     const text = await res.text().catch(() => "");
@@ -239,6 +246,8 @@ export interface ChatMessage {
   content: string;
   toolCallId?: string;
   toolCalls?: { id: string; name: string; args: string }[];
+  /** mark tool result as error (Cascade prompt field 9). */
+  isError?: boolean;
 }
 
 export interface ChatRequest {
@@ -251,6 +260,10 @@ export interface ChatRequest {
   topP?: number;
   topK?: number;
   cascadeId?: string;
+  /** AbortSignal — propagated to fetch + stream reading. */
+  signal?: AbortSignal;
+  /** Extra request headers (merged; auth/content-type not overridable). */
+  headers?: Record<string, string>;
   /** Prepend the uncensored preamble ahead of the system block. */
   uncensored?: boolean;
 }
@@ -328,6 +341,7 @@ function encodeChatPrompt(msg: ChatMessage, system?: string): Uint8Array {
     fVarint(5, 1),
   ];
   if (msg.toolCallId) parts.push(fString(7, msg.toolCallId));
+  if (msg.isError) parts.push(fVarint(9, 1));
   for (const tc of msg.toolCalls ?? []) parts.push(fMessage(6, encodeToolCallProto(tc)));
   return concatProto(parts);
 }
@@ -427,13 +441,13 @@ export async function* streamChat(
     tools: req.tools?.length ?? 0, host: cascadeHost, cascadeId: req.cascadeId,
   });
 
-  let res = await post(cascadeHost, "GetChatMessage", body, jwt, true).catch(async (e) => {
+  let res = await post(cascadeHost, "GetChatMessage", body, jwt, true, req.signal, req.headers).catch(async (e) => {
     if (e.status === 401) { // expired jwt — re-mint and retry once
       log.warn("chat.401_remint", { modelUid: req.modelUid });
       creds.invalidate();
       ({ jwt, cascadeHost } = await creds.jwt());
       body = encodeChatRequest(req, creds, jwt);
-      return post(cascadeHost, "GetChatMessage", body, jwt, true);
+      return post(cascadeHost, "GetChatMessage", body, jwt, true, req.signal, req.headers);
     }
     log.error("chat.post_fail", { modelUid: req.modelUid, err: scrubSecrets(String(e)) });
     throw e;
