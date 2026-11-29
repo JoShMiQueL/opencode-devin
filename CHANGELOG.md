@@ -65,7 +65,11 @@ wire is `image/*` only here), http(s) `file.data` URLs,
   died with `Error: Schema validation failed` right after the tool call, so
   **every tool call broke**. Now the accumulated args are passed through as
   the raw JSON string. Also fixed `doGenerate` content (`input` typed
-  `string`).
+  `string`), and the stream is now typed
+  `AsyncGenerator<LanguageModelV3StreamPart>` (plus `doGenerate` →
+  `LanguageModelV3GenerateResult`) so `tsc` catches any future shape
+  regression instead of it reaching the user as `Schema validation failed`.
+  `usage.outputTokens.text` is now reported too.
 - **Tool-result orphan `invalid_argument`.** `toCascadeMessages` mishandled
   AI-SDK v3 `role:'tool'` messages (content `tool-result` parts): it emitted
   an extra `role:'tool'` **without `toolCallId`** plus an empty parent, and

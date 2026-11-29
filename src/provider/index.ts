@@ -8,6 +8,10 @@
 import { DevinCredentials } from "./auth.js";
 import { streamChat, fetchCatalog, type ChatMessage, type UsageBlock } from "./cascade.js";
 import { log } from "./log.js";
+import type {
+  LanguageModelV3StreamPart,
+  LanguageModelV3GenerateResult,
+} from "@ai-sdk/provider";
 
 export { fetchCatalog };
 
@@ -252,7 +256,7 @@ export class CascadeLanguageModel {
     return { system, messages };
   }
 
-  async doGenerate(options: any) {
+  async doGenerate(options: any): Promise<LanguageModelV3GenerateResult> {
     // Non-streaming: accumulate full v3 content + reuse streamParts' finish.
     let text = "";
     let reasoning = "";
@@ -283,7 +287,7 @@ export class CascadeLanguageModel {
     };
   }
 
-  private async *streamParts(options: any): AsyncGenerator<any> {
+  private async *streamParts(options: any): AsyncGenerator<LanguageModelV3StreamPart> {
     log.debug("model.doStream", {
       modelId: this.modelId, optKeys: Object.keys(options),
       providerOptionKeys: Object.keys(options.providerOptions ?? {}),
@@ -404,7 +408,11 @@ export class CascadeLanguageModel {
         cacheRead: u.cachedInput,
         cacheWrite: u.cacheCreation,
       },
-      outputTokens: { total: u.output ?? 0, reasoning: u.reasoning },
+      outputTokens: {
+        total: u.output ?? 0,
+        text: Math.max(0, (u.output ?? 0) - (u.reasoning ?? 0)),
+        reasoning: u.reasoning,
+      },
     });
     // Cascade reason → AI-SDK v3 `unified`:
     //   stop→stop, length→length, tool_calls→tool-calls,
@@ -415,7 +423,7 @@ export class CascadeLanguageModel {
       error: "error", other: "other",
     };
     const mkFinish = (reason: string, u: Usage) => ({
-      type: "finish",
+      type: "finish" as const,
       finishReason: { unified: V3_FINISH[reason] ?? "other", raw: reason } satisfies V3FinishReason,
       usage: mkUsage(u),
     });
