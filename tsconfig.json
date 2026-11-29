@@ -1,20 +1,15 @@
 {
   "compilerOptions": {
-    "target": "ES2022",
+    "target": "ESNext",
     "module": "ESNext",
     "moduleResolution": "bundler",
-    "lib": ["ES2022"],
+    "lib": ["ESNext"],
     "types": ["bun"],
     "strict": true,
-    "allowJs": true,
-    "checkJs": false,
-    "noUncheckedIndexedAccess": true,
-    "rewriteRelativeImportExtensions": true,
-    "declaration": true,
-    "rootDir": "src",
-    "outDir": "dist",
     "skipLibCheck": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true
   },
-  "include": ["src"]
+  "include": ["src", "scripts"]
 }

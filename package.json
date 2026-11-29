@@ -1,29 +1,24 @@
 {
-  "$schema": "https://json.schemastore.org/package.json",
   "name": "opencode-devin",
-  "version": "0.2.11",
-  "description": "OpenCode v2 plugin: connect your Devin subscription to opencode with native /connect login and devin/* models",
+  "version": "2.0.0-dev.0",
+  "description": "Devin (Cognition) provider for opencode — clean-room Cascade client, PKCE login, full model catalog",
   "type": "module",
-  "main": "./dist/index.js",
+  "main": "./src/index.ts",
   "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
-    },
-    "./provider": {
-      "types": "./dist/provider.d.ts",
-      "default": "./dist/provider.js"
-    }
+    ".": "./src/index.ts"
   },
   "files": [
-    "dist"
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "SECURITY.md",
+    "scripts",
+    "src"
   ],
   "scripts": {
-    "build": "node scripts/build.mjs",
-    "build:clean": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsc",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
-    "test": "bun test",
-    "prepublishOnly": "npm run build:clean"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "login": "bun run scripts/login.ts",
+    "log": "bun run scripts/dump-log.ts"
   },
   "keywords": [
     "opencode",
@@ -31,6 +26,7 @@
     "opencode-v2",
     "devin",
     "cognition",
+    "cascade",
     "windsurf"
   ],
   "license": "MIT",
@@ -43,16 +39,14 @@
     "url": "git+https://github.com/JoShMiQueL/opencode-devin.git"
   },
   "homepage": "https://github.com/JoShMiQueL/opencode-devin#readme",
-  "bugs": "https://github.com/JoShMiQueL/opencode-devin/issues",
+  "bugs": {
+    "url": "https://github.com/JoShMiQueL/opencode-devin/issues"
+  },
   "dependencies": {
-    "@ai-sdk/provider": "3.0.8",
-    "@opencode/plugin": "2.4.1",
-    "devin-core": "0.0.7",
-    "devin-engine": "0.0.12"
+    "@opencode/plugin": "2.4.2"
   },
   "devDependencies": {
-    "@types/bun": "1.4.4",
-    "protobufjs": "8.8.1",
+    "@types/bun": "1.4.5",
     "typescript": "7.0.2"
   }
 }
