@@ -1,10 +1,10 @@
 # Changelog
 
-## [2.0.0-dev.0] — unreleased (major rewrite)
+## [2.0.0-beta.0] — beta (major rewrite)
 
 Complete clean-room re-implementation. **Nothing from the previous
 `opencode-devin` package is retained**; this is a breaking major bump
-(`0.2.x` → `2.0.0`). Not published yet.
+(`0.2.x` → `2.0.0`). Published as `2.0.0-beta.0` under the `beta` dist-tag; `latest` still points at `0.2.11`.
 
 ### Breaking
 

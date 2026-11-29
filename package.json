@@ -1,6 +1,6 @@
 {
   "name": "opencode-devin",
-  "version": "2.0.0-dev.0",
+  "version": "2.0.0-beta.0",
   "description": "Devin (Cognition) provider for opencode — clean-room Cascade client, PKCE login, full model catalog",
   "type": "module",
   "main": "./src/index.ts",
