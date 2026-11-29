@@ -50,6 +50,13 @@ export function model(modelID: string, settings: ProviderSettings = {}) {
  */
 const EFFORT_LEVELS = ["none","minimal","low","medium","high","xhigh","max"] as const;
 
+/** JSON.parse, or {} on empty/invalid. */
+function safeJson(s: string): unknown {
+  const t = s.trim();
+  if (!t) return {};
+  try { return JSON.parse(t); } catch { return {}; }
+}
+
 /** tool-result output → plain string for the `tool` prompt (field 3). */
 function outputText(o: any): string {
   if (o == null) return "";
@@ -318,6 +325,11 @@ export class CascadeLanguageModel {
     let finishReason = "stop";
     let reported: Usage = {};
     let producedChars = 0;
+    // AI-SDK v3 tool streaming order per tool call:
+    //   tool-input-start → tool-input-delta* → tool-input-end → tool-call
+    // Cascade `tool_call` frames carry id + name + argsDelta; track pending
+    // calls, emit start first, accumulate args, close at stream end.
+    const pendingTools = new Map<string, { id: string; name: string; args: string }>();
     for await (const d of stream) {
       switch (d.type) {
         case "thinking":
@@ -330,14 +342,21 @@ export class CascadeLanguageModel {
           if (!textId) { textId = "t1"; yield { type: "text-start", id: textId }; }
           yield { type: "text-delta", id: textId, delta: d.text };
           break;
-        case "tool_call":
+        case "tool_call": {
           producedChars += (d.argsDelta ?? "").length;
-          yield {
-            type: "tool-input-delta",
-            id: d.id,
-            delta: d.argsDelta ?? "",
-          };
+          const cur = pendingTools.get(d.id) ?? { id: d.id, name: "", args: "" };
+          if (d.name) cur.name = d.name;
+          if (!pendingTools.has(d.id)) {
+            // start BEFORE any delta — v3 requires it
+            yield { type: "tool-input-start", id: d.id, toolName: cur.name };
+          }
+          if (d.argsDelta) {
+            cur.args += d.argsDelta;
+            yield { type: "tool-input-delta", id: d.id, delta: d.argsDelta };
+          }
+          pendingTools.set(d.id, cur);
           break;
+        }
         case "finish":
           finishReason = d.reason;
           break;
@@ -350,6 +369,16 @@ export class CascadeLanguageModel {
       }
     }
     if (textId) yield { type: "text-end", id: textId };
+    // Close every started tool call in arrival order.
+    for (const t of pendingTools.values()) {
+      yield { type: "tool-input-end", id: t.id };
+      yield {
+        type: "tool-call",
+        toolCallId: t.id,
+        toolName: t.name,
+        input: safeJson(t.args),
+      };
+    }
     const usage: Usage = {
       ...reported,
       input: reported.input ?? estimateTokens(promptChars),

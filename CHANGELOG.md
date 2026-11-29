@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- **AI-SDK v3 tool streaming order.** `Tool input delta before start`. The
+  stream emitted `tool-input-delta` without `tool-input-start`, never emitted
+  `tool-input-end`/`tool-call`, and dropped `toolName`. Now per tool call:
+  `tool-input-start` (first, with toolName) → `tool-input-delta`* →
+  `tool-input-end` → `tool-call` (`toolCallId`, `toolName`, `input` parsed
+  JSON; `{}` on empty/invalid). Cascade `argsDelta` accumulated per id.
 - **Tool-result orphan `invalid_argument`.** `toCascadeMessages` mishandled
   AI-SDK v3 `role:'tool'` messages (content `tool-result` parts): it emitted
   an extra `role:'tool'` **without `toolCallId`** plus an empty parent, and
