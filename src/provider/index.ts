@@ -1,0 +1,321 @@
+/**
+ * Provider package entrypoint loaded via the `aisdk:` specifier.
+ * opencode imports this module, calls the first `create*` export with the
+ * provider settings, and uses `sdk.languageModel(modelID)` as LanguageModelV3.
+ *
+ * Clean-room Cascade implementation — no third-party devin libs.
+ */
+import { DevinCredentials } from "./auth.js";
+import { streamChat, fetchCatalog, type ChatMessage, type UsageBlock } from "./cascade.js";
+import { log } from "./log.js";
+
+export { fetchCatalog };
+
+/** Usage reported to opencode; missing metrics are estimated locally. */
+type Usage = UsageBlock;
+
+/** chars/4 heuristic — same one we put in the prompt's token-est field. */
+function estimateTokens(chars: number): number {
+  return Math.max(1, Math.round(chars / 4));
+}
+
+interface ProviderSettings {
+  apiKey?: string;
+  sessionToken?: string; // devin-session-token$<jwt> — full credential
+}
+
+export function createDevinProvider(options: ProviderSettings = {}) {
+  const token = options.sessionToken ?? options.apiKey ?? process.env.DEVIN_API_KEY ?? "";
+  const creds = new DevinCredentials(token);
+  return {
+    languageModel: (modelID: string) => new CascadeLanguageModel(modelID, creds),
+  };
+}
+
+// Loader takes the module (or default export) as the SDK object itself —
+// it must carry .languageModel(modelID) directly.
+const sdk = createDevinProvider();
+export const languageModel = sdk.languageModel;
+export default sdk;
+
+// Native package contract: model(modelID, settings) → LanguageModelV4.
+export function model(modelID: string, settings: ProviderSettings = {}) {
+  return createDevinProvider(settings).languageModel(modelID);
+}
+
+/**
+ * LanguageModelV3 over the Cascade Connect-RPC stream.
+ * AI-SDK V3 contract: { specificationVersion, provider, modelId,
+ *   doGenerate(), doStream() } — returns stream of model parts.
+ */
+const EFFORT_LEVELS = ["none","minimal","low","medium","high","xhigh","max"] as const;
+
+function effortIndex(segs: string[]): number {
+  for (let i = segs.length - 1; i > 0; i--) {
+    if ((EFFORT_LEVELS as readonly string[]).includes(segs[i])) return i;
+  }
+  return -1;
+}
+
+/** Replace the effort segment in a model uid (or append it if absent). */
+export function withEffortSuffix(modelUid: string, effort: string): string {
+  const segs = modelUid.split("-");
+  const i = effortIndex(segs);
+  if (i === -1) return `${modelUid}-${effort}`;
+  segs[i] = effort;
+  return segs.join("-");
+}
+
+/** Catalog cache keyed by credential — one fetch per process per account. */
+const catalogCache = new Map<string, Awaited<ReturnType<typeof fetchCatalog>>>();
+
+async function catalogFor(creds: DevinCredentials) {
+  const hit = catalogCache.get(creds.key);
+  if (hit) return hit;
+  const entries = await fetchCatalog(creds);
+  catalogCache.set(creds.key, entries);
+  return entries;
+}
+
+/**
+ * Default catalog uid for a family when no effort was selected (e.g. the TUI
+ * picker sends `swe-2` with no variant). Mirrors the reference `defaultMember`:
+ * bare uid if the family has one, else medium, else high, else first.
+ */
+async function defaultUidFor(family: string, creds: DevinCredentials): Promise<string> {
+  const entries = await catalogFor(creds);
+  const members = entries.filter((e) => !e.disabled && e.baseModelUid === family);
+  if (!members.length) return family;
+  return (
+    members.find((e) => e.modelUid === family) ??
+    members.find((e) => e.effortLevel === "medium") ??
+    members.find((e) => e.effortLevel === "high") ??
+    members[0]
+  ).modelUid;
+}
+
+export class CascadeLanguageModel {
+  readonly specificationVersion = "v3";
+  readonly provider = "devin";
+  readonly supportedUrls = {};
+
+  constructor(
+    readonly modelId: string,
+    private creds: DevinCredentials,
+    private effort?: string,
+  ) {}
+
+  private toCascadeMessages(prompt: unknown[]): { system?: string; messages: ChatMessage[] } {
+    let system: string | undefined;
+    const messages: ChatMessage[] = [];
+    for (const m of prompt as any[]) {
+      if (m.role === "system") {
+        const text =
+          typeof m.content === "string"
+            ? m.content
+            : (m.content ?? []).map((p: any) => p.text ?? "").join("");
+        system = (system ? system + "\n\n" : "") + text;
+        continue;
+      }
+      const role = m.role === "assistant" ? "assistant"
+        : m.role === "tool" ? "tool" : "user";
+      const parts: string[] = [];
+      const toolCalls: { id: string; name: string; args: string }[] = [];
+      if (typeof m.content === "string") parts.push(m.content);
+      const contentArr = Array.isArray(m.content) ? m.content : [];
+      for (const p of contentArr) {
+        if (p.type === "text") parts.push(p.text);
+        else if (p.type === "tool-call") {
+          toolCalls.push({ id: p.toolCallId, name: p.toolName, args: JSON.stringify(p.input) });
+        } else if (p.type === "tool-result") {
+          // tool result message — role tool with toolCallId
+          messages.push({
+            role: "tool",
+            toolCallId: p.toolCallId,
+            content: typeof p.output === "string" ? p.output : JSON.stringify(p.output?.value ?? p.output),
+          });
+          continue;
+        }
+      }
+      messages.push({ role, content: parts.join(""), toolCalls: toolCalls.length ? toolCalls : undefined });
+    }
+    return { system, messages };
+  }
+
+  async doGenerate(options: any) {
+    let text = "";
+    let finishReason = "stop";
+    let usage: Usage = {};
+    for await (const part of this.streamParts(options)) {
+      if (part.type === "text-delta") text += part.delta;
+      else if (part.type === "finish") {
+        finishReason = part.finishReason?.unified ?? finishReason;
+        usage = {
+          input: part.usage?.inputTokens?.total,
+          output: part.usage?.outputTokens?.total,
+        };
+      }
+    }
+    return {
+      content: [{ type: "text", text }],
+      finishReason,
+      usage: {
+        inputTokens: { total: usage.input ?? 0, noCache: undefined, cacheRead: undefined, cacheWrite: undefined },
+        outputTokens: { total: usage.output ?? 0, reasoning: undefined },
+      },
+      warnings: [],
+    };
+  }
+
+  private async *streamParts(options: any): AsyncGenerator<any> {
+    log.debug("model.doStream", {
+      modelId: this.modelId, optKeys: Object.keys(options),
+      providerOptionKeys: Object.keys(options.providerOptions ?? {}),
+      ctorEffort: this.effort ?? null,
+    });
+    const { system, messages } = this.toCascadeMessages(options.prompt ?? []);
+    const tools = (options.tools ?? [])
+      .filter((t: any) => t.type === "function")
+      .map((t: any) => ({
+        name: t.name,
+        description: t.description ?? "",
+        parameters: JSON.stringify(t.inputSchema ?? {}),
+      }));
+
+    // Effort resolution order: providerOptions (opencode sets
+    // devin.reasoningEffort from the #variant) then constructor effort.
+    // Variant effort travels in providerOptions.<provider>.reasoningEffort
+    // (opencode injects it from the model's #variant). Try provider ids.
+    const effort =
+      options.reasoningEffort ??
+      options.providerOptions?.devin?.reasoningEffort ??
+      options.providerOptions?.devin?.providerOptions?.devin?.reasoningEffort ??
+      // legacy provider-id namespace (harmless if opencode keys it differently)
+      options.providerOptions?.poc?.reasoningEffort ??
+      this.effort;
+    let modelUid: string;
+    if (effort) {
+      modelUid = withEffortSuffix(this.modelId, effort);
+    } else if (effortIndex(this.modelId.split("-")) !== -1) {
+      // Already an exact catalog uid (e.g. swe-2-high via -m).
+      modelUid = this.modelId;
+    } else {
+      // Bare family from the picker — resolve its default member.
+      try {
+        modelUid = await defaultUidFor(this.modelId, this.creds);
+      } catch (e) {
+        log.warn("model.default_uid_fail", { family: this.modelId, err: String(e) });
+        modelUid = this.modelId;
+      }
+    }
+    log.info("model.call", { modelId: this.modelId, effort: effort ?? null, modelUid });
+    // Prompt size for the usage estimate when the API reports no token metrics.
+    const promptChars =
+      (system?.length ?? 0) +
+      messages.reduce((n: number, m: ChatMessage) => n + m.content.length, 0) +
+      tools.reduce(
+        (n: number, t: { name: string; description: string; parameters: string }) =>
+          n + t.name.length + t.description.length + t.parameters.length,
+        0,
+      );
+    const stream = streamChat(
+      {
+        modelUid,
+        messages,
+        system,
+        tools: tools.length ? tools : undefined,
+        temperature: options.temperature,
+        maxTokens: options.maxOutputTokens,
+      },
+      this.creds,
+    );
+
+    yield { type: "stream-start", warnings: [] };
+    yield { type: "response-metadata", id: crypto.randomUUID(), modelId: this.modelId };
+
+    // v3 finish part shape: {finishReason:{unified,raw}, usage:{inputTokens:{total,noCache,cacheRead,cacheWrite},outputTokens:{total,reasoning}}}
+    // v3 finish part shape: {finishReason:{unified,raw}, usage:{inputTokens:{total,noCache,cacheRead,cacheWrite},outputTokens:{total,reasoning}}}
+    // Cascade's local-agent path reports no token metrics (only display stats
+    // like agent_messages/model), so fall back to a chars/4 estimate — the same
+    // heuristic we send in the prompt's token-est field — to keep opencode's
+    // context accounting and auto-compaction working.
+    const mkUsage = (u: Usage) => ({
+      inputTokens: {
+        total: u.input ?? 0,
+        noCache: u.input !== undefined ? Math.max(0, u.input - (u.cachedInput ?? 0) - (u.cacheCreation ?? 0)) : undefined,
+        cacheRead: u.cachedInput,
+        cacheWrite: u.cacheCreation,
+      },
+      outputTokens: { total: u.output ?? 0, reasoning: u.reasoning },
+    });
+    const mkFinish = (reason: string, u: Usage) => ({
+      type: "finish",
+      finishReason: { unified: reason, raw: reason },
+      usage: mkUsage(u),
+    });
+
+    let textId: string | undefined;
+    let finishReason = "stop";
+    let reported: Usage = {};
+    let producedChars = 0;
+    for await (const d of stream) {
+      switch (d.type) {
+        case "thinking":
+          producedChars += d.text.length;
+          yield { type: "reasoning-start", id: "r1" };
+          yield { type: "reasoning-delta", id: "r1", delta: d.text };
+          break;
+        case "text":
+          producedChars += d.text.length;
+          if (!textId) { textId = "t1"; yield { type: "text-start", id: textId }; }
+          yield { type: "text-delta", id: textId, delta: d.text };
+          break;
+        case "tool_call":
+          producedChars += (d.argsDelta ?? "").length;
+          yield {
+            type: "tool-input-delta",
+            id: d.id,
+            delta: d.argsDelta ?? "",
+          };
+          break;
+        case "finish":
+          finishReason = d.reason;
+          break;
+        case "usage":
+          reported = { ...reported, ...d.usage };
+          break;
+        case "error":
+          yield { type: "error", error: new Error(d.message) };
+          break;
+      }
+    }
+    if (textId) yield { type: "text-end", id: textId };
+    const usage: Usage = {
+      ...reported,
+      input: reported.input ?? estimateTokens(promptChars),
+      output: reported.output ?? estimateTokens(producedChars),
+    };
+    log.debug("model.usage", {
+      modelUid, reported: reported.input !== undefined || reported.output !== undefined,
+      input: usage.input, output: usage.output,
+    });
+    yield mkFinish(finishReason, usage);
+  }
+
+  async doStream(options: any) {
+    const parts = this.streamParts(options);
+    return {
+      stream: new ReadableStream({
+        async start(ctrl) {
+          try {
+            for await (const p of parts) ctrl.enqueue(p);
+            ctrl.close();
+          } catch (e) {
+            ctrl.enqueue({ type: "error", error: e });
+            ctrl.close();
+          }
+        },
+      }),
+    };
+  }
+}
