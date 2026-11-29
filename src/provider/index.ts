@@ -62,6 +62,31 @@ function safeJson(s: string): unknown {
   try { return JSON.parse(t); } catch { return {}; }
 }
 
+/** v3 LanguageModelV3FilePart → Cascade ImageData {base64, mimeType}.
+ *  `data` = Uint8Array | base64-string | data:URL. Non-image media returns
+ *  undefined (Cascade image wire is image-only here); http(s) URLs can't be
+ *  inlined without fetch (supportedUrls={} so opencode pre-downloads). */
+function toCascadeImage(p: any): { base64: string; mimeType: string } | undefined {
+  const mediaType: string = p.mediaType ?? p.mimeType ?? "application/octet-stream";
+  if (!/^image\//i.test(mediaType)) return undefined;
+  let data = p.data ?? p.content ?? p.value;
+  let base64: string | undefined;
+  if (data instanceof Uint8Array) base64 = Buffer.from(data).toString("base64");
+  else if (typeof data === "string") {
+    if (data.startsWith("data:")) {
+      const comma = data.indexOf(",");
+      const meta = data.slice(5, comma);
+      const payload = comma >= 0 ? data.slice(comma + 1) : "";
+      base64 = meta.includes(";base64") ? payload : Buffer.from(decodeURIComponent(payload)).toString("base64");
+      const mt = meta.split(";")[0]; return { base64, mimeType: mt || mediaType };
+    }
+    if (/^https?:\/\//i.test(data)) return undefined; // URL not pre-downloaded
+    base64 = data; // assume already base64
+  }
+  if (!base64) return undefined;
+  return { base64, mimeType: mediaType };
+}
+
 /** tool-result output → plain string for the `tool` prompt (field 3).
  *  Full v3 LanguageModelV3ToolResultOutput coverage:
  *   text→value, json→JSON, error-text→value, error-json→JSON,
@@ -194,10 +219,20 @@ export class CascadeLanguageModel {
       const role = m.role === "assistant" ? "assistant" : "user";
       const parts: string[] = [];
       const toolCalls: { id: string; name: string; args: string }[] = [];
+      const images: { base64: string; mimeType: string }[] = [];
       if (typeof m.content === "string") parts.push(m.content);
       const contentArr = Array.isArray(m.content) ? m.content : [];
       for (const p of contentArr) {
         if (p.type === "text") parts.push(p.text ?? "");
+        // v3 LanguageModelV3FilePart — image/data → Cascade field-10 images.
+        // (assistant role accepted by server; works on user + tool too.)
+        else if (p.type === "file") {
+          const img = toCascadeImage(p);
+          if (img) images.push(img);
+          else if (typeof p.filename === "string" || p.mediaType) {
+            parts.push(`[file${p.filename ? ` ${p.filename}` : p.mediaType ? ` ${p.mediaType}` : ""}]`);
+          }
+        }
         else if (p.type === "tool-call") {
           toolCalls.push({
             id: p.toolCallId ?? p.tool_call_id ?? crypto.randomUUID(),
@@ -214,7 +249,12 @@ export class CascadeLanguageModel {
           });
         }
       }
-      messages.push({ role, content: parts.join(""), toolCalls: toolCalls.length ? toolCalls : undefined });
+      messages.push({
+        role,
+        content: parts.join(""),
+        toolCalls: toolCalls.length ? toolCalls : undefined,
+        images: images.length ? images : undefined,
+      });
     }
     return { system, messages };
   }

@@ -248,6 +248,8 @@ export interface ChatMessage {
   toolCalls?: { id: string; name: string; args: string }[];
   /** mark tool result as error (Cascade prompt field 9). */
   isError?: boolean;
+  /** images for Cascade field-10 `images`: base64_data + mime_type. */
+  images?: { base64: string; mimeType: string }[];
 }
 
 export interface ChatRequest {
@@ -342,6 +344,11 @@ function encodeChatPrompt(msg: ChatMessage, system?: string): Uint8Array {
   ];
   if (msg.toolCallId) parts.push(fString(7, msg.toolCallId));
   if (msg.isError) parts.push(fVarint(9, 1));
+  // field 10 `images` (verified vs chisel live traffic): repeated msg
+  //   ImageData { 1 base64_data, 2 mime_type }
+  for (const img of msg.images ?? []) {
+    parts.push(fMessage(10, concatProto([fString(1, img.base64), fString(2, img.mimeType)])));
+  }
   for (const tc of msg.toolCalls ?? []) parts.push(fMessage(6, encodeToolCallProto(tc)));
   return concatProto(parts);
 }

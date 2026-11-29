@@ -30,14 +30,21 @@
     `output.value`; `is_error` (Cascade field 9) on `role:'tool'`;
     `LanguageModelV3ToolApprovalResponsePart`; `providerOptions`.
   - **`LanguageModelV3ProviderTool`** filtered (can't execute server-side).
+  - **`LanguageModelV3FilePart` images.** image `file` parts → Cascade
+    `field 10 images`. **Wire format recovered from live `chisel` (Devin
+    CLI 3000.15.14) traffic via mitmproxy** (no proto/shipped schema):
+    repeated `ImageData { 1 base64_data, 2 mime_type }`. `data` =
+    `Uint8Array`|base64|`data:`URL→base64; `mediaType` `image/*`.
+    Non-image `file` parts → text note. http(s) URLs not pre-downloaded
+    (`supportedUrls={}`) → noted, not inlined. Works on user + tool.
 
 ### Known server-side limits (Cascade wire not verifiable here)
 
 Not faked; ignored safely: `seed`, `presencePenalty`, `frequencyPenalty`
 (no Cascade field), `stopSequences` server-side (done client-side),
 `toolChoice` forcing (`required`/`tool` sent as tools; server picks),
-**`LanguageModelV3FilePart` images/files** (Cascade `field 10 images`
-exists but message layout unverified — no image encoding emitted),
+**non-image `LanguageModelV3FilePart`** (audio/video/docs — Cascade image
+wire is `image/*` only here), http(s) `file.data` URLs,
 `LanguageModelV3ReasoningPart` input (not re-sent), `source`/`file`/
 `approval-request` outputs, `providerExecuted`, `dynamic`, `includeRawChunks`,
 `providerOptions` beyond `devin.*`. `tsc --strict` type-compat still passes.
