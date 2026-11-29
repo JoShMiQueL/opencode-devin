@@ -1,11 +1,8 @@
 # Changelog
 
-## [2.0.2] — patch
+## [2.0.3] — patch
 
-The catalog now always publishes both the stock effort variants and their
-`-uncensored` twins — no configuration needed. Removed the dead listing knobs
-(`options.mode`, `OPENCODE_DEVIN_VARIANTS`): current opencode does not deliver
-`plugins[].options` to plugins, so they silently did nothing.
+JWT rotation fix for long-lived sessions.
 
 ### Fixed
 
@@ -18,6 +15,15 @@ The catalog now always publishes both the stock effort variants and their
   `code: unauthenticated` in the stream trailer with HTTP 200, so the
   transport-level 401 retry never fired. Re-mint once and replay when no
   content was emitted yet (`chat.eos_remint`).
+
+The `2.0.2` npm tarball was published before this fix; install `2.0.3` to get it.
+
+## [2.0.2] — patch
+
+The catalog now always publishes both the stock effort variants and their
+`-uncensored` twins — no configuration needed. Removed the dead listing knobs
+(`options.mode`, `OPENCODE_DEVIN_VARIANTS`): current opencode does not deliver
+`plugins[].options` to plugins, so they silently did nothing.
 
 ### Changed
 
