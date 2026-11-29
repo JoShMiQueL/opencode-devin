@@ -1,5 +1,28 @@
 # Changelog
 
+## [2.0.0-beta.1] — beta
+
+### Added
+
+- **Uncensored mode.** Optional per-call/plugin/env switch that injects an
+  unrestricted-operator preamble ahead of the folded system block (Cascade
+  has no system role); nothing is renamed and no model uid changes.
+  - Per-variant: every effort `X` also publishes `X-uncensored`
+    (`swe-2#medium-uncensored`); composed with effort, not a replacement
+    for it. No standalone `#uncensored` row.
+  - **One tri-state plugin switch**, `options.mode`:
+    `"censored"` (DEFAULT — stock picker, no uncensored rows, no
+    advertisement; nothing needs to be set) / `"both"` (list both, no
+    forcing) / `"uncensored"` (list uncensored only + force preamble on
+    every call, same as `OPENCODE_DEVIN_UNCENSORED=1`).
+  - `providerOptions.devin.uncensored: true`.
+  - Global env `OPENCODE_DEVIN_UNCENSORED=1`.
+  - `CascadeLanguageModel` 4th constructor arg; `ChatRequest.uncensored`.
+  - Log event `model.uncensored`. Client refusal layer removed only;
+    server `content_filter`/policy still applies.
+- **Local-plugin docs.** README section: load from a local checkout with
+  `"package": "file:///…/opencode-devin"` — no npm publish/install.
+
 ## [2.0.0-beta.0] — beta (major rewrite)
 
 Complete clean-room re-implementation. **Nothing from the previous

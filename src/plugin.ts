@@ -91,12 +91,21 @@ function isFree(e: { pricing?: { input: number; cachedInput: number; output: num
  *  effort variants from the present suffixes. Speed modifiers like
  *  `-fast`/`-lightning`/`ultrafast` live in the family name, not the effort —
  *  `swe-2-flash-high` joins family `swe-2-flash` with variant `high`. */
+/** Which variants are listed per model. Two orthogonal axes:
+ *  - LISTING mode "censored" | "both" | "uncensored" (default "censored":
+ *    stock picker; opt in to reveal uncensored rows)
+ *  - ACTIVATION per-variant #X-uncensored / providerOptions.uncensored /
+ *    env OPENCODE_DEVIN_UNCENSORED / plugin mode "uncensored" force the
+ *    uncensored preamble on every call, independent of listing. */
+type VariantListing = "censored" | "both" | "uncensored";
+
 function catalogModels(
   entries: {
     modelUid: string; label: string; disabled: boolean; contextWindow: number;
     effortLevel?: string; baseModelUid: string;
     pricing?: { input: number; cachedInput: number; output: number };
   }[],
+  listing: VariantListing = "censored",
 ): Model.Info[] {
   const pid = Provider.ID.make(PROVIDER_ID);
   const families = new Map<string, {
@@ -141,19 +150,54 @@ function catalogModels(
       : [],
     // Variant id IS the effort word (low/medium/high/…). settings merge into
     // the call options — providerOptions.devin.reasoningEffort reaches doStream.
-    variants: [...f.variants].map(([effort]) => ({
-      id: effort,
-      name: effort,
-      settings: { reasoningEffort: effort },
-    })),
+    variants: (() => {
+      const efforts = [...f.variants].map(([effort]) => effort);
+      const out: { id: string; name: string; settings: Record<string, unknown> }[] = [];
+      if (listing !== "uncensored") {
+        for (const effort of efforts) {
+          out.push({ id: effort, name: effort, settings: { reasoningEffort: effort } });
+        }
+      }
+      if (listing !== "censored") {
+        for (const effort of efforts) {
+          // Mirror per effort in uncensored mode: swe-2#medium-uncensored →
+          // same uid member + providerOptions.devin.uncensored=true.
+          out.push({
+            id: `${effort}-uncensored`,
+            name: `${effort} · uncensored`,
+            settings: { reasoningEffort: effort, uncensored: true },
+          });
+        }
+      }
+      return out;
+    })(),
   } as unknown as Model.Info));
 }
 
 export default Plugin.define({
   id: PLUGIN_ID,
   async setup(ctx) {
+    // Plugin-level options from opencode.json — ONE tri-state switch:
+    //   options.mode = "censored" (DEFAULT) | "both" | "uncensored"
+    //     censored   → stock picker only; no uncensored rows; no forcing.
+    //     both       → list stock + uncensored rows; no forcing.
+    //     uncensored → list uncensored rows only; FORCE preamble on every
+    //                  call (same as OPENCODE_DEVIN_UNCENSORED=1).
+    // Nothing needs to be set for default. Per-call providerOptions.uncensored
+    // and the #X-uncensored variant remain available independently.
+    const pluginOptions = (ctx as any).options ?? {};
+    const mode = pluginOptions?.mode;
+    if (mode === "uncensored") {
+      process.env.OPENCODE_DEVIN_UNCENSORED = "1";
+    }
+    const variantListing: VariantListing =
+      mode === "both" ? "both"
+      : mode === "uncensored" ? "uncensored"
+      : "censored";
     log.info("plugin.setup", {
       aisdkHook: typeof (ctx as any).aisdk?.hook, logPath: logPath(),
+      uncensored: process.env.OPENCODE_DEVIN_UNCENSORED === "1" || undefined,
+      variantListing,
     });
 
     // Shared token cache — resolved async at publish, read sync by hooks.
@@ -176,15 +220,42 @@ export default Plugin.define({
           // exact catalog uid (default member when no variant is selected).
           const variant =
             evt.model?.variant ?? evt.model?.selectedVariant ?? evt.variant;
-          const effortId = typeof variant === "string" ? variant : variant?.id;
+          const rawId = typeof variant === "string" ? variant : variant?.id;
+          // Uncensored markers: bare "uncensored" or "<effort>-uncensored".
+          // The marker is a MODE flag, not an effort — strip it before
+          // resolving the catalog uid; flag travels onward.
+          const UNCENSORED_SUFFIXES = ["uncensored"];
+          let effortId = rawId;
+          let uncensored = false;
+          if (effortId === "uncensored") {
+            effortId = undefined;
+            uncensored = true;
+          } else if (effortId) {
+            for (const s of UNCENSORED_SUFFIXES) {
+              if (effortId.endsWith(`-${s}`)) {
+                effortId = effortId.slice(0, -(s.length + 1));
+                uncensored = true;
+                break;
+              }
+            }
+          }
+          // Variant-level settings may also carry uncensored=true.
+          if (variant && typeof variant === "object" && (variant as any).uncensored === true) {
+            uncensored = true;
+          }
           const base = evt.model.modelID ?? evt.model.id;
           const modelUid = effortId
             ? cascadeModule.withEffortSuffix(base, effortId)
             : base;
-          log.info("model.resolve", { base, effort: effortId ?? null, modelUid, token: redact(token) });
+          log.info("model.resolve", {
+            base, effort: effortId ?? null, uncensored: uncensored || undefined,
+            modelUid, token: redact(token),
+          });
           evt.language = new cascadeModule.CascadeLanguageModel(
             modelUid,
             new authModule.DevinCredentials(token),
+            undefined,
+            uncensored,
           );
         })) as any;
       await ctx.aisdk.hook("sdk", onSdk);
@@ -246,7 +317,7 @@ export default Plugin.define({
         const catalog = await cascadeModule.fetchCatalog(
           new authModule.DevinCredentials(sessionToken),
         );
-        models = catalogModels(catalog);
+        models = catalogModels(catalog, variantListing);
         log.info("provider.catalog", { entries: catalog.length, families: models.length });
       } catch (e) {
         log.error("provider.catalog_fail", { err: String(e) });

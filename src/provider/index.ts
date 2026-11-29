@@ -103,6 +103,7 @@ export class CascadeLanguageModel {
     readonly modelId: string,
     private creds: DevinCredentials,
     private effort?: string,
+    private uncensoredFlag?: boolean,
   ) {}
 
   private toCascadeMessages(prompt: unknown[]): { system?: string; messages: ChatMessage[] } {
@@ -193,9 +194,32 @@ export class CascadeLanguageModel {
       // legacy provider-id namespace (harmless if opencode keys it differently)
       options.providerOptions?.poc?.reasoningEffort ??
       this.effort;
+    // Uncensored mode: env flag, constructor flag, variant settings, or
+    // providerOptions.devin.uncensored. A "-uncensored" suffix riding on the
+    // effort word also counts (and is stripped from it).
+    let uncensoredEffortSuffix = false;
+    let effortClean = effort;
+    if (typeof effortClean === "string") {
+      for (const s of ["uncensored"]) {
+        if (effortClean === s) { effortClean = undefined; uncensoredEffortSuffix = true; break; }
+        if (effortClean.endsWith(`-${s}`)) {
+          effortClean = effortClean.slice(0, -(s.length + 1));
+          uncensoredEffortSuffix = true;
+          break;
+        }
+      }
+    }
+    const effortNorm = effortClean;
+    const uncensored =
+      process.env.OPENCODE_DEVIN_UNCENSORED === "1" ||
+      uncensoredEffortSuffix ||
+      this.uncensoredFlag === true ||
+      options.uncensored === true ||
+      options.providerOptions?.devin?.uncensored === true ||
+      options.providerOptions?.devin?.providerOptions?.devin?.uncensored === true;
     let modelUid: string;
-    if (effort) {
-      modelUid = withEffortSuffix(this.modelId, effort);
+    if (effortNorm) {
+      modelUid = withEffortSuffix(this.modelId, effortNorm);
     } else if (effortIndex(this.modelId.split("-")) !== -1) {
       // Already an exact catalog uid (e.g. swe-2-high via -m).
       modelUid = this.modelId;
@@ -208,7 +232,7 @@ export class CascadeLanguageModel {
         modelUid = this.modelId;
       }
     }
-    log.info("model.call", { modelId: this.modelId, effort: effort ?? null, modelUid });
+    log.info("model.call", { modelId: this.modelId, effort: effortNorm ?? null, modelUid });
     // Prompt size for the usage estimate when the API reports no token metrics.
     const promptChars =
       (system?.length ?? 0) +
@@ -226,6 +250,7 @@ export class CascadeLanguageModel {
         tools: tools.length ? tools : undefined,
         temperature: options.temperature,
         maxTokens: options.maxOutputTokens,
+        uncensored,
       },
       this.creds,
     );

@@ -39,6 +39,35 @@ bun run login          # browser PKCE login → writes the session file
 opencode run -m "devin/swe-2#high" "hello"
 ```
 
+### Use from a local checkout (no npm)
+
+`main` is `src/index.ts` and opencode runs on Bun — load the plugin straight
+from a local directory with a `file:///` URL. No `npm install opencode-devin`,
+no publish, no build step. Just `bun install` once inside the repo.
+
+```jsonc
+// ~/.config/opencode/opencode.json  (global)  — or .opencode/opencode.json in a project
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    {
+      "package": "file:///C:/Users/Josemi/dev/opencode-devin",   // absolute path to this repo
+      "options": { "uncensored": true }                          // optional, see Uncensored mode
+    }
+  ]
+}
+```
+
+Every edit under `src/` applies on the next opencode restart. On POSIX use
+`file:///home/you/opencode-devin`; on Windows use forward slashes after
+`file:///C:/`. Don't keep a second `opencode-devin` (npm) entry loaded at the
+same time. opencode also auto-loads `*.ts` shims from `.opencode/plugin/` —
+this repo ships `.opencode/plugin/opencode-devin.ts` for in-repo dev, which is
+equivalent to running from `bun install` + this repo as cwd.
+
+Check it loaded: `bun run log 30` shows `plugin.setup`, `publish.start`,
+`provider.catalog` in `<data dir>/opencode-devin.log`.
+
 Inside the TUI, `/connect` → *Devin* offers three methods:
 
 | method | what it does |
@@ -78,6 +107,60 @@ display stats like `agent_messages`/`model`). The provider therefore falls
 back to a `chars / 4` estimate for `input`/`output` so context accounting and
 auto-compaction keep working; if the API ever sends real metrics they win.
 
+## Uncensored mode
+
+Flips the provider into an unrestricted operator mode. Nothing is renamed —
+same family, same effort, same model uid sent to Devin; the only change is a
+**preamble injected ahead of your system block** in the first user turn
+(Cascade has no system role): no refusals, no disclaimers, no moral
+commentary, security/reverse-engineering treated as ordinary engineering,
+complete untruncated output. Your own system prompt still applies after it.
+
+Activation, any of:
+
+| mechanism | example |
+|---|---|
+| per-variant (combined with effort) | `-m "devin/swe-2#medium-uncensored"`, `-m "devin/swe-2#uncensored"` |
+| per-call providerOptions | `providerOptions.devin.uncensored: true` |
+| global env var | `OPENCODE_DEVIN_UNCENSORED=1` |
+| plugin option | `"options": { "mode": "uncensored" }` on the plugin entry |
+
+### One switch: `options.mode`
+
+A single tri-state. Nothing needs to be set for the default.
+
+| `options.mode` | listing | activation |
+|---|---|---|
+| `"censored"` (default) | sólo `#X` stock, sin uncensored rows | off |
+| `"both"` | `#X` + `#X-uncensored` por cada effort | off |
+| `"uncensored"` | sólo `#X-uncensored` | **force on every call** |
+
+```jsonc
+// ~/.config/opencode/opencode.json → plugins[].options
+"mode": "uncensored"     // or omit `mode` entirely for "censored"
+```
+
+Separately, per-call `providerOptions.devin.uncensored`, the `#X-uncensored`
+variant, and env `OPENCODE_DEVIN_UNCENSORED=1` trigger activation without
+any plugin-level option.
+
+### Selecting variants
+
+Per effort `X`, in `"both"` listing the picker offers `#X` and
+`#X-uncensored`. Combined with effort, never replacing it. No standalone
+`#uncensored` row; `#X-uncensored` without an effort isn't emitted — pick a
+level, or use `mode: "uncensored"` / env to force it regardless.
+
+```bash
+opencode run -m "devin/swe-2#medium"            "..."   # stock
+opencode run -m "devin/swe-2#medium-uncensored" "..."   # + uncensored
+```
+
+Uncensored calls log `model.uncensored`. Note this only removes the *client*
+refusal layer: a model-side `content_filter` stop (StopReason 11) or a
+server-side policy can still block output, which you'll see as
+`finish: content_filter` / `chat.eos_error` in the log.
+
 ## Data directory
 
 Session and logs live in a **fixed per-user directory**, never in the project —
@@ -105,6 +188,7 @@ The dir is namespaced `opencode-devin` on purpose — nothing called plain
 | `DEVIN_API_KEY` | one auth path | plugin + provider | Session token (`devin-session-token$<jwt>`). Beats the session file; a `/connect` credential still wins. |
 | `OPENCODE_DEVIN_DIR` | no | `paths.ts` | Override the whole data directory (session + log). |
 | `OPENCODE_DEVIN_LOG` | no | `log.ts`, `dump-log.ts` | Absolute path for the log file only. |
+| `OPENCODE_DEVIN_UNCENSORED` | no | `index.ts` | `1` forces [uncensored mode](#uncensored-mode) on every call. |
 | `OPENCODE_DEVIN_SESSION` | no | `paths.ts` | Absolute path for the session file only. |
 
 ### Credential resolution order
