@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Tool-result orphan `invalid_argument`.** `toCascadeMessages` mishandled
+  AI-SDK v3 `role:'tool'` messages (content `tool-result` parts): it emitted
+  an extra `role:'tool'` **without `toolCallId`** plus an empty parent, and
+  could leave tool results orphaned → Cascade `invalid_argument`
+  ("There is an issue with this request, please try a different model.").
+  Now: one `role:'tool'` per result, `toolCallId` from part or message
+  (`toolCallId`/`tool_call_id`), `tool-result.output` → string
+  (`output.value` unwrapped), no empty extra message, `role:'tool'`-inside-
+  other hoisted. Tool-call id/name fallbacks.
+
 ## [2.0.0] — stable
 
 Stable promotion of the `2.0.0-beta.x` line. Same code as `2.0.0-beta.1`

@@ -50,6 +50,14 @@ export function model(modelID: string, settings: ProviderSettings = {}) {
  */
 const EFFORT_LEVELS = ["none","minimal","low","medium","high","xhigh","max"] as const;
 
+/** tool-result output → plain string for the `tool` prompt (field 3). */
+function outputText(o: any): string {
+  if (o == null) return "";
+  if (typeof o === "string") return o;
+  if (typeof o.value === "string") return o.value;
+  return JSON.stringify(o.value ?? o);
+}
+
 function effortIndex(segs: string[]): number {
   for (let i = segs.length - 1; i > 0; i--) {
     if ((EFFORT_LEVELS as readonly string[]).includes(segs[i])) return i;
@@ -107,6 +115,7 @@ export class CascadeLanguageModel {
   ) {}
 
   private toCascadeMessages(prompt: unknown[]): { system?: string; messages: ChatMessage[] } {
+    // tool-result output → plain string for the `tool` prompt (field 3).
     let system: string | undefined;
     const messages: ChatMessage[] = [];
     for (const m of prompt as any[]) {
@@ -118,24 +127,50 @@ export class CascadeLanguageModel {
         system = (system ? system + "\n\n" : "") + text;
         continue;
       }
-      const role = m.role === "assistant" ? "assistant"
-        : m.role === "tool" ? "tool" : "user";
+      // AI-SDK v3 `tool` message: content is tool-result part(s) (or raw
+      // string). Emit ONE role:"tool" per result WITH toolCallId matching a
+      // preceding assistant tool-call — an orphan tool msg = server
+      // invalid_argument. Never push an extra empty parent.
+      if (m.role === "tool") {
+        const contentArr = Array.isArray(m.content) ? m.content : [];
+        const results = contentArr.filter((p: any) => p?.type === "tool-result");
+        if (results.length === 0) {
+          messages.push({
+            role: "tool",
+            toolCallId: m.toolCallId ?? m.tool_call_id,
+            content: typeof m.content === "string" ? m.content : outputText(m.content ?? ""),
+          });
+        } else {
+          for (const p of results) {
+            messages.push({
+              role: "tool",
+              toolCallId: p.toolCallId ?? p.tool_call_id ?? m.toolCallId ?? m.tool_call_id,
+              content: outputText(p.output ?? p.result ?? p.content ?? ""),
+            });
+          }
+        }
+        continue;
+      }
+      const role = m.role === "assistant" ? "assistant" : "user";
       const parts: string[] = [];
       const toolCalls: { id: string; name: string; args: string }[] = [];
       if (typeof m.content === "string") parts.push(m.content);
       const contentArr = Array.isArray(m.content) ? m.content : [];
       for (const p of contentArr) {
-        if (p.type === "text") parts.push(p.text);
+        if (p.type === "text") parts.push(p.text ?? "");
         else if (p.type === "tool-call") {
-          toolCalls.push({ id: p.toolCallId, name: p.toolName, args: JSON.stringify(p.input) });
+          toolCalls.push({
+            id: p.toolCallId ?? p.tool_call_id ?? crypto.randomUUID(),
+            name: p.toolName ?? p.tool_name ?? p.name,
+            args: typeof p.args === "string" ? p.args : JSON.stringify(p.input ?? p.args ?? {}),
+          });
         } else if (p.type === "tool-result") {
-          // tool result message — role tool with toolCallId
+          // tool-result nested inside another message — hoist to role:"tool".
           messages.push({
             role: "tool",
-            toolCallId: p.toolCallId,
-            content: typeof p.output === "string" ? p.output : JSON.stringify(p.output?.value ?? p.output),
+            toolCallId: p.toolCallId ?? p.tool_call_id,
+            content: outputText(p.output ?? p.result ?? p.content ?? ""),
           });
-          continue;
         }
       }
       messages.push({ role, content: parts.join(""), toolCalls: toolCalls.length ? toolCalls : undefined });
