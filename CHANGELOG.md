@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## [2.0.1] — patch
+
+AI-SDK v3 conformance hardening, image (`file`) parts, and a fix for tool
+calls failing with `Schema validation failed`.
 
 ### Fixed
 
@@ -52,8 +55,17 @@ wire is `image/*` only here), http(s) `file.data` URLs,
   stream emitted `tool-input-delta` without `tool-input-start`, never emitted
   `tool-input-end`/`tool-call`, and dropped `toolName`. Now per tool call:
   `tool-input-start` (first, with toolName) → `tool-input-delta`* →
-  `tool-input-end` → `tool-call` (`toolCallId`, `toolName`, `input` parsed
-  JSON; `{}` on empty/invalid). Cascade `argsDelta` accumulated per id.
+  `tool-input-end` → `tool-call` (`toolCallId`, `toolName`, `input` as the
+  stringified JSON args — `{}` when empty). Cascade `argsDelta` accumulated
+  per id.
+- **`tool-call.input` must be a string.** v3 `LanguageModelV3ToolCall.input`
+  is *stringified* JSON; we were sending a parsed object. opencode parses it
+  as a string, and its failure path put the object in
+  `InvalidProviderOutput.body` (typed `string | undefined`) → the whole turn
+  died with `Error: Schema validation failed` right after the tool call, so
+  **every tool call broke**. Now the accumulated args are passed through as
+  the raw JSON string. Also fixed `doGenerate` content (`input` typed
+  `string`).
 - **Tool-result orphan `invalid_argument`.** `toCascadeMessages` mishandled
   AI-SDK v3 `role:'tool'` messages (content `tool-result` parts): it emitted
   an extra `role:'tool'` **without `toolCallId`** plus an empty parent, and

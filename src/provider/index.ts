@@ -55,13 +55,6 @@ export function model(modelID: string, settings: ProviderSettings = {}) {
  */
 const EFFORT_LEVELS = ["none","minimal","low","medium","high","xhigh","max"] as const;
 
-/** JSON.parse, or {} on empty/invalid. */
-function safeJson(s: string): unknown {
-  const t = s.trim();
-  if (!t) return {};
-  try { return JSON.parse(t); } catch { return {}; }
-}
-
 /** v3 LanguageModelV3FilePart → Cascade ImageData {base64, mimeType}.
  *  `data` = Uint8Array | base64-string | data:URL. Non-image media returns
  *  undefined (Cascade image wire is image-only here); http(s) URLs can't be
@@ -263,7 +256,8 @@ export class CascadeLanguageModel {
     // Non-streaming: accumulate full v3 content + reuse streamParts' finish.
     let text = "";
     let reasoning = "";
-    const toolCalls: { type: "tool-call"; toolCallId: string; toolName: string; input: unknown }[] = [];
+    // v3 LanguageModelV3ToolCall.input is a *stringified* JSON object.
+    const toolCalls: { type: "tool-call"; toolCallId: string; toolName: string; input: string }[] = [];
     let finishReason: V3FinishReason = { unified: "stop", raw: undefined };
     let usage: any;
     for await (const part of this.streamParts(options)) {
@@ -520,7 +514,7 @@ export class CascadeLanguageModel {
         type: "tool-call",
         toolCallId: t.id,
         toolName: t.name,
-        input: safeJson(t.args),
+        input: t.args.trim() || "{}",
       };
     }
     const usage: Usage = {
