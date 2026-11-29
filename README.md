@@ -120,43 +120,27 @@ Activation, any of:
 
 | mechanism | example |
 |---|---|
-| per-variant (combined with effort) | `-m "devin/swe-2#medium-uncensored"`, `-m "devin/swe-2#uncensored"` |
+| per-variant (combined with effort) | `-m "devin/swe-2#medium-uncensored"` |
 | per-call providerOptions | `providerOptions.devin.uncensored: true` |
 | global env var | `OPENCODE_DEVIN_UNCENSORED=1` |
-| plugin option | `"options": { "mode": "uncensored" }` on the plugin entry |
 
-### One switch: `options.mode`
-
-A single tri-state. Nothing needs to be set for the default.
-
-| `options.mode` | listing | activation |
-|---|---|---|
-| `"censored"` (default) | sólo `#X` stock, sin uncensored rows | off |
-| `"both"` | `#X` + `#X-uncensored` por cada effort | off |
-| `"uncensored"` | sólo `#X-uncensored` | **force on every call** |
-
-```jsonc
-// ~/.config/opencode/opencode.json → plugins[].options
-"mode": "uncensored"     // or omit `mode` entirely for "censored"
-```
-
-Separately, per-call `providerOptions.devin.uncensored`, the `#X-uncensored`
-variant, and env `OPENCODE_DEVIN_UNCENSORED=1` trigger activation without
-any plugin-level option.
+Activation is always per-variant/per-call. `plugins[].options` is not used:
+current opencode doesn't deliver it to plugins, and the catalog has no
+listing knob — every family is always published with both stock and
+`-uncensored` variants.
 
 ### Selecting variants
 
-Per effort `X`, in `"both"` listing the picker offers `#X` and
-`#X-uncensored`. Combined with effort, never replacing it. No standalone
-`#uncensored` row; `#X-uncensored` without an effort isn't emitted — pick a
-level, or use `mode: "uncensored"` / env to force it regardless.
+For every effort `X` the picker offers `#X` and `#X-uncensored`, in that
+order. The suffix is combined with the effort, never replacing it. There is
+no standalone `#uncensored` row — pick a level.
 
 ```bash
 opencode run -m "devin/swe-2#medium"            "..."   # stock
 opencode run -m "devin/swe-2#medium-uncensored" "..."   # + uncensored
 ```
 
-Uncensored calls log `model.uncensored`. Note this only removes the *client*
+Uncensored calls log `chat.request { uncensored: true }`. Note this only removes the *client*
 refusal layer: a model-side `content_filter` stop (StopReason 11) or a
 server-side policy can still block output, which you'll see as
 `finish: content_filter` / `chat.eos_error` in the log.
@@ -188,7 +172,7 @@ The dir is namespaced `opencode-devin` on purpose — nothing called plain
 | `DEVIN_API_KEY` | one auth path | plugin + provider | Session token (`devin-session-token$<jwt>`). Beats the session file; a `/connect` credential still wins. |
 | `OPENCODE_DEVIN_DIR` | no | `paths.ts` | Override the whole data directory (session + log). |
 | `OPENCODE_DEVIN_LOG` | no | `log.ts`, `dump-log.ts` | Absolute path for the log file only. |
-| `OPENCODE_DEVIN_UNCENSORED` | no | `index.ts` | `1` forces [uncensored mode](#uncensored-mode) on every call. |
+| `OPENCODE_DEVIN_UNCENSORED` | no | `index.ts` | `1` activates the uncensored preamble on every call. |
 | `OPENCODE_DEVIN_SESSION` | no | `paths.ts` | Absolute path for the session file only. |
 
 ### Credential resolution order

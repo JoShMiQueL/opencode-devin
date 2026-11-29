@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "devin-auth-poc",
+      "name": "opencode-devin",
       "dependencies": {
         "@opencode/plugin": "2.4.2",
       },

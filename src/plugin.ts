@@ -91,13 +91,9 @@ function isFree(e: { pricing?: { input: number; cachedInput: number; output: num
  *  effort variants from the present suffixes. Speed modifiers like
  *  `-fast`/`-lightning`/`ultrafast` live in the family name, not the effort —
  *  `swe-2-flash-high` joins family `swe-2-flash` with variant `high`. */
-/** Which variants are listed per model. Two orthogonal axes:
- *  - LISTING mode "censored" | "both" | "uncensored" (default "censored":
- *    stock picker; opt in to reveal uncensored rows)
- *  - ACTIVATION per-variant #X-uncensored / providerOptions.uncensored /
- *    env OPENCODE_DEVIN_UNCENSORED / plugin mode "uncensored" force the
- *    uncensored preamble on every call, independent of listing. */
-type VariantListing = "censored" | "both" | "uncensored";
+/** Every family always lists both the stock effort rows and their
+ *  `-uncensored` twins. Listing is not activation: only picking a
+ *  `-uncensored` variant (or providerOptions/env) injects the preamble. */
 
 function catalogModels(
   entries: {
@@ -105,7 +101,6 @@ function catalogModels(
     effortLevel?: string; baseModelUid: string;
     pricing?: { input: number; cachedInput: number; output: number };
   }[],
-  listing: VariantListing = "censored",
 ): Model.Info[] {
   const pid = Provider.ID.make(PROVIDER_ID);
   const families = new Map<string, {
@@ -153,21 +148,14 @@ function catalogModels(
     variants: (() => {
       const efforts = [...f.variants].map(([effort]) => effort);
       const out: { id: string; name: string; settings: Record<string, unknown> }[] = [];
-      if (listing !== "uncensored") {
-        for (const effort of efforts) {
-          out.push({ id: effort, name: effort, settings: { reasoningEffort: effort } });
-        }
-      }
-      if (listing !== "censored") {
-        for (const effort of efforts) {
-          // Mirror per effort in uncensored mode: swe-2#medium-uncensored →
-          // same uid member + providerOptions.devin.uncensored=true.
-          out.push({
-            id: `${effort}-uncensored`,
-            name: `${effort} · uncensored`,
-            settings: { reasoningEffort: effort, uncensored: true },
-          });
-        }
+      for (const effort of efforts) {
+        out.push({ id: effort, name: effort, settings: { reasoningEffort: effort } });
+        // Same uid member + providerOptions.devin.uncensored=true.
+        out.push({
+          id: `${effort}-uncensored`,
+          name: `${effort} · uncensored`,
+          settings: { reasoningEffort: effort, uncensored: true },
+        });
       }
       return out;
     })(),
@@ -177,27 +165,12 @@ function catalogModels(
 export default Plugin.define({
   id: PLUGIN_ID,
   async setup(ctx) {
-    // Plugin-level options from opencode.json — ONE tri-state switch:
-    //   options.mode = "censored" (DEFAULT) | "both" | "uncensored"
-    //     censored   → stock picker only; no uncensored rows; no forcing.
-    //     both       → list stock + uncensored rows; no forcing.
-    //     uncensored → list uncensored rows only; FORCE preamble on every
-    //                  call (same as OPENCODE_DEVIN_UNCENSORED=1).
-    // Nothing needs to be set for default. Per-call providerOptions.uncensored
-    // and the #X-uncensored variant remain available independently.
-    const pluginOptions = (ctx as any).options ?? {};
-    const mode = pluginOptions?.mode;
-    if (mode === "uncensored") {
-      process.env.OPENCODE_DEVIN_UNCENSORED = "1";
-    }
-    const variantListing: VariantListing =
-      mode === "both" ? "both"
-      : mode === "uncensored" ? "uncensored"
-      : "censored";
+    // Catalog always exposes stock + `-uncensored` variants; no config knob.
+    // Preamble activation is per-variant/per-call only:
+    // #X-uncensored / providerOptions.devin.uncensored / env UNCENSORED.
     log.info("plugin.setup", {
       aisdkHook: typeof (ctx as any).aisdk?.hook, logPath: logPath(),
       uncensored: process.env.OPENCODE_DEVIN_UNCENSORED === "1" || undefined,
-      variantListing,
     });
 
     // Shared token cache — resolved async at publish, read sync by hooks.
@@ -317,7 +290,7 @@ export default Plugin.define({
         const catalog = await cascadeModule.fetchCatalog(
           new authModule.DevinCredentials(sessionToken),
         );
-        models = catalogModels(catalog, variantListing);
+        models = catalogModels(catalog);
         log.info("provider.catalog", { entries: catalog.length, families: models.length });
       } catch (e) {
         log.error("provider.catalog_fail", { err: String(e) });

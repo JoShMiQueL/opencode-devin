@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.0.2] — patch
+
+The catalog now always publishes both the stock effort variants and their
+`-uncensored` twins — no configuration needed. Removed the dead listing knobs
+(`options.mode`, `OPENCODE_DEVIN_VARIANTS`): current opencode does not deliver
+`plugins[].options` to plugins, so they silently did nothing.
+
+### Changed
+
+- Every family exposes `#X` and `#X-uncensored`; the suffix is combined with
+  the effort, never a replacement for it.
+- The uncensored preamble is injected as its own leading user turn and only
+  when the call opts in (`#X-uncensored`, `providerOptions.devin.uncensored`,
+  or `OPENCODE_DEVIN_UNCENSORED=1`). Stock variants are unaffected.
+- Removed the misleading `plugin.options` debug log.
+
 ## [2.0.1] — patch
 
 AI-SDK v3 conformance hardening, image (`file`) parts, and a fix for tool
