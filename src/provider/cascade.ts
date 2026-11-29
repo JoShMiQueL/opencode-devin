@@ -248,6 +248,8 @@ export interface ChatRequest {
   tools?: { name: string; description: string; parameters: string }[]; // JSON schema as string
   maxTokens?: number;
   temperature?: number;
+  topP?: number;
+  topK?: number;
   cascadeId?: string;
   /** Prepend the uncensored preamble ahead of the system block. */
   uncensored?: boolean;
@@ -333,7 +335,7 @@ function encodeChatPrompt(msg: ChatMessage, system?: string): Uint8Array {
 // CompletionConfiguration (field 8):
 //   1 num_completions | 2 max_tokens | 3 max_newlines | 5 temperature(float64)
 //   6 first_temperature | 7 top_k | 8 top_p(float64) | 11 fim_eot_prob_threshold
-function encodeCompletionConfiguration(opts: { maxTokens?: number; temperature?: number }): Uint8Array {
+function encodeCompletionConfiguration(opts: { maxTokens?: number; temperature?: number; topP?: number; topK?: number }): Uint8Array {
   const f64 = (field: number, v: number): Uint8Array => {
     const b = new Uint8Array(8);
     new DataView(b.buffer).setFloat64(0, v, true);
@@ -345,8 +347,8 @@ function encodeCompletionConfiguration(opts: { maxTokens?: number; temperature?:
     fVarint(3, 128_000),
     f64(5, opts.temperature ?? 0.7),
     f64(6, 0.95),
-    fVarint(7, 50),
-    f64(8, 1.0),
+    fVarint(7, opts.topK ?? 50),
+    f64(8, opts.topP ?? 1.0),
     f64(11, 1.0),
   ]);
 }

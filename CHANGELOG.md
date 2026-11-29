@@ -4,6 +4,20 @@
 
 ### Fixed
 
+- **Full AI-SDK v3 conformance.** Verified assignable to `LanguageModelV3`
+  (`@ai-sdk/provider`) under `tsc --strict`.
+  - **Finish reason.** v3 unified = `stop|length|content-filter|tool-calls|
+    error|other`. Was emitting `content_filter`/`tool_calls`. Now mapped;
+    `raw` keeps the original. `raw` always present.
+  - **`doGenerate`.** Was `finishReason: string`. Now `{unified, raw}`.
+    Was dropping tool-calls + reasoning and rebuilding usage wrong. Now full
+    `LanguageModelV3GenerateResult`: `content` = reasoning? + text? +
+    tool-calls, `usage` = `LanguageModelV3Usage`, no `warnings` requirement.
+  - **Reasoning.** `reasoning-start` once, `reasoning-delta`*, then
+    `reasoning-end`, closed before any other block; no repeated starts.
+  - **Block ordering.** `reasoning-end` emitted before `text-start`/
+    `tool-input-start`; `text-end`; then `tool-input-end`+`tool-call`.
+  - **`topP`/`topK`.** passed through to Cascade `top_p`/`top_k`.
 - **AI-SDK v3 tool streaming order.** `Tool input delta before start`. The
   stream emitted `tool-input-delta` without `tool-input-start`, never emitted
   `tool-input-end`/`tool-call`, and dropped `toolName`. Now per tool call:

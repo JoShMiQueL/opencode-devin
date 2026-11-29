@@ -24,6 +24,11 @@ interface ProviderSettings {
   sessionToken?: string; // devin-session-token$<jwt> — full credential
 }
 
+/** AI-SDK v3 unified finish reason. */
+export type V3UnifiedFinish =
+  | "stop" | "length" | "content-filter" | "tool-calls" | "error" | "other";
+export type V3FinishReason = { unified: V3UnifiedFinish; raw: string | undefined };
+
 export function createDevinProvider(options: ProviderSettings = {}) {
   const token = options.sessionToken ?? options.apiKey ?? process.env.DEVIN_API_KEY ?? "";
   const creds = new DevinCredentials(token);
@@ -186,25 +191,30 @@ export class CascadeLanguageModel {
   }
 
   async doGenerate(options: any) {
+    // Non-streaming: accumulate full v3 content + reuse streamParts' finish.
     let text = "";
-    let finishReason = "stop";
-    let usage: Usage = {};
+    let reasoning = "";
+    const toolCalls: { type: "tool-call"; toolCallId: string; toolName: string; input: unknown }[] = [];
+    let finishReason: V3FinishReason = { unified: "stop", raw: undefined };
+    let usage: any;
     for await (const part of this.streamParts(options)) {
-      if (part.type === "text-delta") text += part.delta;
-      else if (part.type === "finish") {
-        finishReason = part.finishReason?.unified ?? finishReason;
-        usage = {
-          input: part.usage?.inputTokens?.total,
-          output: part.usage?.outputTokens?.total,
-        };
+      switch (part.type) {
+        case "text-delta": text += part.delta; break;
+        case "reasoning-delta": reasoning += part.delta; break;
+        case "tool-call": toolCalls.push({ type: "tool-call", toolCallId: part.toolCallId, toolName: part.toolName, input: part.input }); break;
+        case "finish": finishReason = part.finishReason; usage = part.usage; break;
       }
     }
+    const content: any[] = [];
+    if (reasoning) content.push({ type: "reasoning", text: reasoning });
+    if (text) content.push({ type: "text", text });
+    content.push(...toolCalls);
     return {
-      content: [{ type: "text", text }],
+      content,
       finishReason,
-      usage: {
-        inputTokens: { total: usage.input ?? 0, noCache: undefined, cacheRead: undefined, cacheWrite: undefined },
-        outputTokens: { total: usage.output ?? 0, reasoning: undefined },
+      usage: usage ?? {
+        inputTokens: { total: 0, noCache: undefined, cacheRead: undefined, cacheWrite: undefined },
+        outputTokens: { total: 0, reasoning: undefined },
       },
       warnings: [],
     };
@@ -292,6 +302,8 @@ export class CascadeLanguageModel {
         tools: tools.length ? tools : undefined,
         temperature: options.temperature,
         maxTokens: options.maxOutputTokens,
+        topP: options.topP,
+        topK: options.topK,
         uncensored,
       },
       this.creds,
@@ -315,9 +327,17 @@ export class CascadeLanguageModel {
       },
       outputTokens: { total: u.output ?? 0, reasoning: u.reasoning },
     });
+    // Cascade reason → AI-SDK v3 `unified`:
+    //   stop→stop, length→length, tool_calls→tool-calls,
+    //   content_filter→content-filter, error→error, else→other. raw keeps raw.
+    const V3_FINISH: Record<string, V3UnifiedFinish> = {
+      stop: "stop", length: "length", "tool-calls": "tool-calls", "tool_calls": "tool-calls",
+      "content-filter": "content-filter", "content_filter": "content-filter",
+      error: "error", other: "other",
+    };
     const mkFinish = (reason: string, u: Usage) => ({
       type: "finish",
-      finishReason: { unified: reason, raw: reason },
+      finishReason: { unified: V3_FINISH[reason] ?? "other", raw: reason } satisfies V3FinishReason,
       usage: mkUsage(u),
     });
 
@@ -330,16 +350,22 @@ export class CascadeLanguageModel {
     // Cascade `tool_call` frames carry id + name + argsDelta; track pending
     // calls, emit start first, accumulate args, close at stream end.
     const pendingTools = new Map<string, { id: string; name: string; args: string }>();
+    let reasoningStarted = false;
+    // close reasoning block once, BEFORE starting any other block
+    const closeReasoning = function* (): Generator<any> {
+      if (reasoningStarted) { reasoningStarted = false; yield { type: "reasoning-end", id: "r1" }; }
+    };
     for await (const d of stream) {
       switch (d.type) {
         case "thinking":
           producedChars += d.text.length;
-          yield { type: "reasoning-start", id: "r1" };
+          // v3: ONE reasoning-start per id; closed with reasoning-end.
+          if (!reasoningStarted) { reasoningStarted = true; yield { type: "reasoning-start", id: "r1" }; }
           yield { type: "reasoning-delta", id: "r1", delta: d.text };
           break;
         case "text":
           producedChars += d.text.length;
-          if (!textId) { textId = "t1"; yield { type: "text-start", id: textId }; }
+          if (!textId) { yield* closeReasoning(); textId = "t1"; yield { type: "text-start", id: textId }; }
           yield { type: "text-delta", id: textId, delta: d.text };
           break;
         case "tool_call": {
@@ -347,7 +373,8 @@ export class CascadeLanguageModel {
           const cur = pendingTools.get(d.id) ?? { id: d.id, name: "", args: "" };
           if (d.name) cur.name = d.name;
           if (!pendingTools.has(d.id)) {
-            // start BEFORE any delta — v3 requires it
+            // start BEFORE any delta — v3 requires it; close reasoning first
+            yield* closeReasoning();
             yield { type: "tool-input-start", id: d.id, toolName: cur.name };
           }
           if (d.argsDelta) {
@@ -369,6 +396,7 @@ export class CascadeLanguageModel {
       }
     }
     if (textId) yield { type: "text-end", id: textId };
+    yield* closeReasoning();
     // Close every started tool call in arrival order.
     for (const t of pendingTools.values()) {
       yield { type: "tool-input-end", id: t.id };
