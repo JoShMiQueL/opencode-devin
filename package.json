@@ -17,6 +17,7 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "bun test",
     "login": "bun run scripts/login.ts",
     "log": "bun run scripts/dump-log.ts"
   },
