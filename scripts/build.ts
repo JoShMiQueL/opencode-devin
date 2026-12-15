@@ -1,4 +1,4 @@
-import { cp, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 
 await rm("dist", { recursive: true, force: true });
 const child = Bun.spawn(["tsc", "-p", "tsconfig.build.json"], {
@@ -7,7 +7,6 @@ const child = Bun.spawn(["tsc", "-p", "tsconfig.build.json"], {
 });
 const code = await child.exited;
 if (code !== 0) throw new Error(`tsc exited with code ${code}`);
-await cp("src/provider/package.json", "dist/provider/package.json");
 const providerPackage = {
   name: "opencode-devin-provider",
   private: true,

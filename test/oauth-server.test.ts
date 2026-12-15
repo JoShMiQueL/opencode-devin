@@ -8,6 +8,7 @@ import {
   normalizeSessionToken,
 } from "../src/oauth-server.js";
 import { getDevinConfig } from "../src/config.js";
+import { concat, fString } from "../src/provider/proto.js";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -109,16 +110,17 @@ describe("token exchange", () => {
   test("normalizes API keys without adding a session prefix", () => {
     expect(normalizeSessionToken("cog_test")).toBe("cog_test");
     expect(normalizeSessionToken("apk_user_test")).toBe("apk_user_test");
+    expect(normalizeSessionToken("gsk-ws-test")).toBe("sk-ws-test");
   });
 });
 
 describe("Windsurf PKCE compatibility", () => {
   test("exchanges wspkce callback codes over Connect protobuf and normalizes gsk keys", async () => {
-    const responseMessage = concatProtoForTest([
-      stringField(1, "gsk-ws-01-secret"),
-      stringField(2, "Example User"),
-      stringField(3, "https://server.enterprise.windsurf.com"),
-    ]);
+    const responseMessage = concat(
+      fString(1, "gsk-ws-01-secret"),
+      fString(2, "Example User"),
+      fString(3, "https://server.enterprise.windsurf.com"),
+    );
     let contentType = "";
     const fetchImpl = (async (_url: any, init: any) => {
       contentType = new Headers(init?.headers).get("content-type") ?? "";
@@ -134,21 +136,3 @@ describe("Windsurf PKCE compatibility", () => {
     expect(result.raw.api_server_url).toBe("https://server.enterprise.windsurf.com");
   });
 });
-
-function stringField(field: number, value: string): Uint8Array {
-  const bytes = new TextEncoder().encode(value);
-  return concatProtoForTest([
-    new Uint8Array([(field << 3) | 2, bytes.length]),
-    bytes,
-  ]);
-}
-
-function concatProtoForTest(parts: Uint8Array[]): Uint8Array {
-  const out = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
-  let offset = 0;
-  for (const part of parts) {
-    out.set(part, offset);
-    offset += part.length;
-  }
-  return out;
-}

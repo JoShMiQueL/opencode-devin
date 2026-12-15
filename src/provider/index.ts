@@ -5,15 +5,17 @@
  *
  * Clean-room Cascade implementation — no third-party devin libs.
  */
-import { DevinCredentials } from "./auth.js";
+import { DevinCredentials } from "../devin-client.js";
 import { streamChat, fetchCatalog, type ChatMessage, type UsageBlock } from "./cascade.js";
 import { log } from "./log.js";
+import { effortIndex, withEffortSuffix } from "./effort.js";
 import type {
   LanguageModelV3StreamPart,
   LanguageModelV3GenerateResult,
 } from "@ai-sdk/provider";
 
 export { fetchCatalog };
+export { withEffortSuffix } from "./effort.js";
 
 /** Usage reported to opencode; missing metrics are estimated locally. */
 type Usage = UsageBlock;
@@ -57,8 +59,6 @@ export function model(modelID: string, settings: ProviderSettings = {}) {
  * AI-SDK V3 contract: { specificationVersion, provider, modelId,
  *   doGenerate(), doStream() } — returns stream of model parts.
  */
-const EFFORT_LEVELS = ["none","minimal","low","medium","high","xhigh","max"] as const;
-
 /** v3 LanguageModelV3FilePart → Cascade ImageData {base64, mimeType}.
  *  `data` = Uint8Array | base64-string | data:URL. Non-image media returns
  *  undefined (Cascade image wire is image-only here); http(s) URLs can't be
@@ -109,20 +109,17 @@ function outputIsError(o: any): boolean {
   return t === "error-text" || t === "error-json" || t === "execution-denied";
 }
 
-function effortIndex(segs: string[]): number {
-  for (let i = segs.length - 1; i > 0; i--) {
-    if ((EFFORT_LEVELS as readonly string[]).includes(segs[i])) return i;
-  }
-  return -1;
+function contentArray(content: unknown): any[] {
+  return Array.isArray(content) ? content : [];
 }
 
-/** Replace the effort segment in a model uid (or append it if absent). */
-export function withEffortSuffix(modelUid: string, effort: string): string {
-  const segs = modelUid.split("-");
-  const i = effortIndex(segs);
-  if (i === -1) return `${modelUid}-${effort}`;
-  segs[i] = effort;
-  return segs.join("-");
+function toolResultMessage(part: any, fallbackToolCallId?: string): ChatMessage {
+  return {
+    role: "tool",
+    toolCallId: part.toolCallId ?? part.tool_call_id ?? fallbackToolCallId,
+    content: outputText(part.output ?? part.result ?? part.content ?? ""),
+    isError: outputIsError(part.output ?? part.result),
+  };
 }
 
 /** Catalog cache keyed by credential — one fetch per process per account. */
@@ -182,7 +179,7 @@ export class CascadeLanguageModel {
       // preceding assistant tool-call — an orphan tool msg = server
       // invalid_argument. Never push an extra empty parent.
       if (m.role === "tool") {
-        const contentArr = Array.isArray(m.content) ? m.content : [];
+        const contentArr = contentArray(m.content);
         const results = contentArr.filter((p: any) => p?.type === "tool-result");
         if (results.length === 0) {
           messages.push({
@@ -193,12 +190,7 @@ export class CascadeLanguageModel {
           });
         } else {
           for (const p of results) {
-            messages.push({
-              role: "tool",
-              toolCallId: p.toolCallId ?? p.tool_call_id ?? m.toolCallId ?? m.tool_call_id,
-              content: outputText(p.output ?? p.result ?? p.content ?? ""),
-              isError: outputIsError(p.output ?? p.result),
-            });
+            messages.push(toolResultMessage(p, m.toolCallId ?? m.tool_call_id));
           }
         }
         // v3 tool-approval-response parts — recorded as tool results.
@@ -217,7 +209,7 @@ export class CascadeLanguageModel {
       const toolCalls: { id: string; name: string; args: string }[] = [];
       const images: { base64: string; mimeType: string }[] = [];
       if (typeof m.content === "string") parts.push(m.content);
-      const contentArr = Array.isArray(m.content) ? m.content : [];
+      const contentArr = contentArray(m.content);
       for (const p of contentArr) {
         if (p.type === "text") parts.push(p.text ?? "");
         // v3 LanguageModelV3FilePart — image/data → Cascade field-10 images.
@@ -237,12 +229,7 @@ export class CascadeLanguageModel {
           });
         } else if (p.type === "tool-result") {
           // tool-result nested inside another message — hoist to role:"tool".
-          messages.push({
-            role: "tool",
-            toolCallId: p.toolCallId ?? p.tool_call_id,
-            content: outputText(p.output ?? p.result ?? p.content ?? ""),
-            isError: outputIsError(p.output ?? p.result),
-          });
+          messages.push(toolResultMessage(p));
         }
       }
       messages.push({
@@ -322,14 +309,10 @@ export class CascadeLanguageModel {
     const effort =
       options.reasoningEffort ??
       options.providerOptions?.devin?.reasoningEffort ??
-      options.providerOptions?.devin?.providerOptions?.devin?.reasoningEffort ??
-      // legacy provider-id namespace (harmless if opencode keys it differently)
-      options.providerOptions?.poc?.reasoningEffort ??
       this.effort;
-    const effortNorm = effort;
     let modelUid: string;
-    if (effortNorm) {
-      modelUid = withEffortSuffix(this.modelId, effortNorm);
+    if (effort) {
+      modelUid = withEffortSuffix(this.modelId, effort);
     } else if (effortIndex(this.modelId.split("-")) !== -1) {
       // Already an exact catalog uid (e.g. swe-2-high via -m).
       modelUid = this.modelId;
@@ -342,7 +325,7 @@ export class CascadeLanguageModel {
         modelUid = this.modelId;
       }
     }
-    log.info("model.call", { modelId: this.modelId, effort: effortNorm ?? null, modelUid });
+    log.info("model.call", { modelId: this.modelId, effort: effort ?? null, modelUid });
     // Prompt size for the usage estimate when the API reports no token metrics.
     const promptChars =
       (system?.length ?? 0) +

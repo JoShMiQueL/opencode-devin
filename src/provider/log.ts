@@ -20,14 +20,9 @@ const FILE_MAX = 5 * 1024 * 1024; // rotate above ~5MB
 // logs can contain scrubbed-but-still-sensitive context; owner-only (0600).
 const LOG_MODE = 0o600;
 
-function resolvePath(): string {
-  // Fixed per-user location — cwd varies per project, which would scatter
-  // logs across every repo the user touches. paths.logFile() honours
-  // OPENCODE_DEVIN_LOG → dataDir().
-  return logFile();
-}
-
-const LOG_PATH = resolvePath();
+// Fixed per-user location — cwd varies per project, which would scatter logs
+// across every repo the user touches. paths.logFile() honours OPENCODE_DEVIN_LOG.
+const LOG_PATH = logFile();
 const ring: string[] = [];
 let fileSize = 0;
 

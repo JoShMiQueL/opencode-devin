@@ -14,10 +14,6 @@
       "types": "./dist/provider/index.d.ts",
       "import": "./dist/provider/index.js"
     },
-    "./legacy": {
-      "types": "./dist/legacy.d.ts",
-      "import": "./dist/legacy.js"
-    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -56,7 +52,6 @@
   },
   "devDependencies": {
     "@ai-sdk/provider": "3.0.19",
-    "@opencode-ai/plugin": "1.19.6",
     "@types/bun": "1.4.5",
     "typescript": "7.0.2"
   },

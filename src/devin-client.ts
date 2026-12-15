@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { getDevinConfig, type DevinConfig } from "./config.js";
-import { decodeMessage, fMessage, fString, fVarint, getString } from "./provider/proto.js";
+import { getDevinConfig, resolveConfig, resolveFetch, type DevinConfig } from "./config.js";
+import { concat, decodeResponseMessage, fMessage, fString, fVarint, getString } from "./provider/proto.js";
+import { jwtExpiryMs } from "./credentials.js";
 import { log, redact, scrubSecrets } from "./provider/log.js";
+
+export { looksLikeDevinCredential } from "./credentials.js";
 
 export interface SelfInfo {
   principalType?: string;
@@ -34,8 +37,8 @@ export async function validateToken(token: string, options: {
   config?: DevinConfig;
   fetchImpl?: typeof fetch;
 } = {}): Promise<SelfInfo> {
-  const config = options.config ?? getDevinConfig();
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const config = resolveConfig(options.config);
+  const fetchImpl = resolveFetch(options.fetchImpl);
   const response = await fetchImpl(`${config.apiUrl}/v3/self`, {
     headers: bearerHeaders(token, { accept: "application/json" }),
   });
@@ -58,20 +61,13 @@ export async function validateToken(token: string, options: {
   };
 }
 
-export function looksLikeDevinCredential(value: string): boolean {
-  const v = value.trim();
-  return v.startsWith("cog_") || v.startsWith("apk_") || v.startsWith("apk_user_") ||
-    v.startsWith("sk-ws-") || v.startsWith("gsk-ws-") ||
-    v.startsWith("devin-session-token$") || v.split(".").length === 3;
-}
-
 export async function refreshOAuthToken(refreshToken: string, options: {
   config?: DevinConfig;
   fetchImpl?: typeof fetch;
 } = {}): Promise<{ access: string; refresh: string; expires: number }> {
-  const config = options.config ?? getDevinConfig();
+  const config = resolveConfig(options.config);
   if (!config.clientId) throw new DevinApiError("Token refresh requires DEVIN_CLIENT_ID to be configured");
-  const response = await (options.fetchImpl ?? fetch)(`${config.apiUrl}/oauth/token`, {
+  const response = await resolveFetch(options.fetchImpl)(`${config.apiUrl}/oauth/token`, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json" },
     body: JSON.stringify({
@@ -98,7 +94,7 @@ export function createAuthenticatedFetch(options: {
   refresh?: () => Promise<void>;
   fetchImpl?: typeof fetch;
 }): typeof fetch {
-  const base = options.fetchImpl ?? fetch;
+  const base = resolveFetch(options.fetchImpl);
   const wrapped = async (input: RequestInfo | URL, init?: RequestInit) => {
     const send = async () => {
       const headers = new Headers(init?.headers);
@@ -132,17 +128,8 @@ const JWT_TTL_MS = 12 * 60 * 1000;
 const JWT_SKEW_MS = 90 * 1000;
 
 function expiryFromJwt(jwt: string): number {
-  try {
-    const part = jwt.split(".")[1];
-    if (!part) return Date.now() + JWT_TTL_MS;
-    const payload = JSON.parse(Buffer.from(part, "base64url").toString("utf8")) as { exp?: unknown };
-    if (typeof payload.exp === "number" && payload.exp * 1000 > Date.now() + JWT_SKEW_MS) {
-      return payload.exp * 1000 - JWT_SKEW_MS;
-    }
-  } catch {}
-  return Date.now() + JWT_TTL_MS;
+  return jwtExpiryMs(jwt, JWT_SKEW_MS) ?? Date.now() + JWT_TTL_MS;
 }
-
 function osName(): string {
   switch (process.platform) {
     case "darwin": return "darwin";
@@ -154,10 +141,10 @@ function osName(): string {
 
 function encodeTimestampBody(): Uint8Array {
   const ms = Date.now();
-  return concatProto([
+  return concat(
     fVarint(1, BigInt(Math.floor(ms / 1000))),
     fVarint(2, (ms % 1000) * 1_000_000),
-  ]);
+  );
 }
 
 export interface MetadataInput {
@@ -166,14 +153,6 @@ export interface MetadataInput {
   requestId: bigint;
   triggerId: string;
   userJwt?: string;
-}
-
-export function concatProto(parts: Uint8Array[]): Uint8Array {
-  const len = parts.reduce((a, p) => a + p.length, 0);
-  const out = new Uint8Array(len);
-  let off = 0;
-  for (const p of parts) { out.set(p, off); off += p.length; }
-  return out;
 }
 
 export function encodeMetadata(input: MetadataInput): Uint8Array {
@@ -194,7 +173,7 @@ export function encodeMetadata(input: MetadataInput): Uint8Array {
     fString(28, "windsurf"),
   ];
   if (input.userJwt) parts.push(fString(21, input.userJwt));
-  return concatProto(parts);
+  return concat(...parts);
 }
 
 export function sanitizeCascadeHost(customHost: string | undefined, fallback: string): string {
@@ -236,7 +215,7 @@ export async function mintUserJwt(sessionToken: string, host = getDevinConfig().
     log.error("auth.mint.failed", { status: response.status, body: scrubSecrets(text.slice(0, 300)), ms: Date.now() - started });
     throw new DevinApiError(`Devin session validation failed (${response.status})`, response.status, text);
   }
-  const message = decodeMessage(new Uint8Array(await response.arrayBuffer()));
+  const message = await decodeResponseMessage(response);
   const jwt = getString(message, 1);
   if (!jwt) throw new DevinApiError("Devin session validation returned no user token");
   const cascadeHost = sanitizeCascadeHost(getString(message, 2), host);

@@ -16,6 +16,8 @@ import {
 } from "./devin-client.js";
 
 const PROVIDER_ID = "devin" as const;
+const providerID = Provider.ID.make(PROVIDER_ID);
+const integrationID = Integration.ID.make(PROVIDER_ID);
 const PROVIDER_NAME = "Devin" as const;
 const PLUGIN_ID = "opencode-devin" as const;
 const CREDENTIAL_TTL_MS = 30 * 24 * 3600 * 1000;
@@ -56,26 +58,27 @@ async function resolveStoredToken(ctx: any): Promise<string | undefined> {
   }
 }
 
-function isFree(entry: { pricing?: { input: number; cachedInput: number; output: number } }): boolean {
+type CatalogEntry = Awaited<ReturnType<typeof cascadeModule.fetchCatalog>>[number];
+type Pricing = NonNullable<CatalogEntry["pricing"]>;
+
+function isFree(entry: { pricing?: Pricing }): boolean {
   return entry.pricing === undefined;
 }
 
-function catalogModels(entries: {
-  modelUid: string;
-  label: string;
-  disabled: boolean;
-  contextWindow: number;
-  effortLevel?: string;
-  baseModelUid: string;
-  pricing?: { input: number; cachedInput: number; output: number };
-}[]): Model.Info[] {
-  const providerID = Provider.ID.make(PROVIDER_ID);
+function effortVariants(efforts: Iterable<string>) {
+  return [...efforts].map((effort) => ({
+    id: effort,
+    settings: { reasoningEffort: effort },
+  }));
+}
+
+function catalogModels(entries: CatalogEntry[]): Model.Info[] {
   const families = new Map<string, {
     name: string;
     context: number;
     free: boolean;
     variants: Map<string, string>;
-    pricing?: { input: number; cachedInput: number; output: number };
+    pricing?: Pricing;
   }>();
 
   for (const entry of entries) {
@@ -102,25 +105,16 @@ function catalogModels(entries: {
     cost: !family.free && family.pricing
       ? [{ input: usd(family.pricing.input), output: usd(family.pricing.output), cache: { read: usd(family.pricing.cachedInput), write: 0 } }]
       : [],
-    variants: [...family.variants.keys()].map((effort) => ({
-      id: effort,
-      name: effort,
-      settings: { reasoningEffort: effort },
-    })),
+    variants: effortVariants(family.variants.keys()),
   } as unknown as Model.Info));
 }
 
 function fallbackModels(): Model.Info[] {
-  const providerID = Provider.ID.make(PROVIDER_ID);
   return ["swe-2.1", "swe-2"].map((id) => ({
     ...Model.Info.default(providerID, Model.ID.make(id)),
     name: id === "swe-2.1" ? "SWE-2.1" : "SWE-2",
     limit: { context: 200_000, output: 32_000 },
-    variants: ["low", "medium", "high"].map((effort) => ({
-      id: effort,
-      name: effort,
-      settings: { reasoningEffort: effort },
-    })),
+    variants: effortVariants(["low", "medium", "high"]),
   } as unknown as Model.Info));
 }
 
@@ -155,15 +149,16 @@ export default Plugin.define({
   async setup(ctx) {
     log.info("plugin.setup", { logPath: logPath() });
     let activeToken = "";
+    const hookToken = (options?: any) => activeToken || resolveSessionToken(options);
 
     if (ctx.aisdk?.hook) {
       await ctx.aisdk.hook("sdk", (event: any) => {
         if (event.model?.providerID !== PROVIDER_ID) return;
-        event.sdk = cascadeModule.createDevinProvider({ ...(event.options ?? {}), sessionToken: activeToken || resolveSessionToken(event.options) });
+        event.sdk = cascadeModule.createDevinProvider({ ...(event.options ?? {}), sessionToken: hookToken(event.options) });
       });
       await ctx.aisdk.hook("language", (event: any) => {
         if (event.model?.providerID !== PROVIDER_ID) return;
-        const token = resolveSessionToken(event.options) || activeToken;
+        const token = hookToken(event.options);
         const variant = event.model?.variant ?? event.model?.selectedVariant ?? event.variant;
         const effort = (typeof variant === "string" ? variant : variant?.id) ?? event.options?.reasoningEffort;
         const base = event.model.modelID ?? event.model.id;
@@ -179,7 +174,7 @@ export default Plugin.define({
       });
 
       editor.method.update({
-        integrationID: Integration.ID.make(PROVIDER_ID),
+        integrationID,
         method: { id: "browser", type: "oauth", label: "Connect with browser (recommended)" },
         authorize: async () => {
           const flow = await createBrowserAuthFlow();
@@ -213,7 +208,7 @@ export default Plugin.define({
       });
 
       editor.method.update({
-        integrationID: Integration.ID.make(PROVIDER_ID),
+        integrationID,
         method: { id: "manual", type: "oauth", label: "Connect manually with authorization code or API key" },
         authorize: async () => {
           const flow = createManualAuthFlow();
@@ -227,7 +222,7 @@ export default Plugin.define({
       });
 
       editor.method.update({
-        integrationID: Integration.ID.make(PROVIDER_ID),
+        integrationID,
         method: { type: "env", names: ["DEVIN_API_KEY"] },
       });
     });
@@ -257,10 +252,10 @@ export default Plugin.define({
       await ctx.provider.transform((editor) => {
         editor.add({
           info: {
-            ...Provider.Info.empty(Provider.ID.make(PROVIDER_ID)),
+            ...Provider.Info.empty(providerID),
             name: PROVIDER_NAME,
             activation: "enabled",
-            integrationID: Integration.ID.make(PROVIDER_ID),
+            integrationID,
             package: `aisdk:${new URL("./provider/", import.meta.url).href}`,
             settings: {},
           },

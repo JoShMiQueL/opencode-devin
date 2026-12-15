@@ -46,8 +46,7 @@ export function fVarint(field: number, v: number | bigint): Uint8Array {
 
 /** wire 2 — length-delimited: string */
 export function fString(field: number, s: string): Uint8Array {
-  const b = new TextEncoder().encode(s)
-  return concat(tag(field, 2), varint(b.length), b)
+  return fBytes(field, new TextEncoder().encode(s))
 }
 
 /** wire 2 — length-delimited: raw bytes */
@@ -170,6 +169,11 @@ export function decodeMessage(buf: Uint8Array): Message {
   return msg
 }
 
+/** Decode a unary Connect/protobuf response body. */
+export async function decodeResponseMessage(response: Response): Promise<Message> {
+  return decodeMessage(new Uint8Array(await response.arrayBuffer()))
+}
+
 // ---------- convenience getters ----------
 
 export function getScalar(msg: Message, field: number): Scalar | undefined {
@@ -179,9 +183,12 @@ export function getString(msg: Message, field: number): string | undefined {
   const v = msg.get(field)?.[0]
   return v instanceof Uint8Array ? new TextDecoder().decode(v) : undefined
 }
-export function getStrings(msg: Message, field: number): string[] {
+function getBytesList(msg: Message, field: number): Uint8Array[] {
   return (msg.get(field) ?? []).filter((v): v is Uint8Array => v instanceof Uint8Array)
-    .map((b) => new TextDecoder().decode(b))
+}
+
+export function getStrings(msg: Message, field: number): string[] {
+  return getBytesList(msg, field).map((b) => new TextDecoder().decode(b))
 }
 export function getBytes(msg: Message, field: number): Uint8Array | undefined {
   const v = msg.get(field)?.[0]
@@ -192,6 +199,5 @@ export function getSubMessage(msg: Message, field: number): Message | undefined 
   return b ? decodeMessage(b) : undefined
 }
 export function getSubMessages(msg: Message, field: number): Message[] {
-  return (msg.get(field) ?? []).filter((v): v is Uint8Array => v instanceof Uint8Array)
-    .map(decodeMessage)
+  return getBytesList(msg, field).map(decodeMessage)
 }

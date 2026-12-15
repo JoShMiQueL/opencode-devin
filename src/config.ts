@@ -19,3 +19,11 @@ export function getDevinConfig(env: NodeJS.ProcessEnv = process.env): DevinConfi
     authTimeoutMs: Number(env.DEVIN_AUTH_TIMEOUT_MS || 180_000),
   };
 }
+
+export function resolveConfig(config?: DevinConfig): DevinConfig {
+  return config ?? getDevinConfig();
+}
+
+export function resolveFetch(fetchImpl?: typeof fetch): typeof fetch {
+  return fetchImpl ?? fetch;
+}

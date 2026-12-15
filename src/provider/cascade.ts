@@ -12,12 +12,13 @@
  */
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
-  decodeMessage, fMessage, fString, fVarint, getBytes, getString,
+  concat, decodeMessage, fMessage, fString, fVarint, getBytes, getString,
   getSubMessage, getSubMessages, type Message,
 } from "./proto.js";
 import { randomUUID } from "node:crypto";
-import { DevinCredentials, concatProto, encodeMetadata } from "./auth.js";
+import { DevinCredentials, encodeMetadata } from "../devin-client.js";
 import { log, redact, scrubSecrets } from "./log.js";
+import { EFFORT_LEVELS, splitEffortSuffix } from "./effort.js";
 
 const RPC_BASE = "/exa.api_server_pb.ApiServerService";
 
@@ -55,22 +56,27 @@ async function* readFrames(stream: ReadableStream<Uint8Array>): AsyncGenerator<R
   const reader = stream.getReader();
   let buf = new Uint8Array(0);
   const take = (n: number) => { const r = buf.subarray(0, n); buf = buf.subarray(n); return r };
+  const append = (value: Uint8Array) => {
+    const next = new Uint8Array(buf.length + value.length);
+    next.set(buf); next.set(value, buf.length); buf = next;
+  };
+  const fill = async (needed: number, partialIsError: boolean) => {
+    while (buf.length < needed) {
+      const { done, value } = await reader.read();
+      if (done) {
+        if (partialIsError) throw new Error("stream truncated mid-frame");
+        return false;
+      }
+      append(value);
+    }
+    return true;
+  };
   try {
     for (;;) {
-      while (buf.length < 5) {
-        const { done, value } = await reader.read();
-        if (done) return;
-        const nb = new Uint8Array(buf.length + value.length);
-        nb.set(buf); nb.set(value, buf.length); buf = nb;
-      }
+      if (!await fill(5, false)) return;
       const flags = buf[0];
       const len = new DataView(buf.buffer, buf.byteOffset).getUint32(1);
-      while (buf.length < 5 + len) {
-        const { done, value } = await reader.read();
-        if (done) throw new Error("stream truncated mid-frame");
-        const nb = new Uint8Array(buf.length + value.length);
-        nb.set(buf); nb.set(value, buf.length); buf = nb;
-      }
+      await fill(5 + len, true);
       take(5);
       let payload = take(len);
       if (flags & 0x01) payload = gunzipSync(payload);
@@ -163,22 +169,6 @@ function credsSessionToken(creds: DevinCredentials): string {
   return (creds as any).sessionToken as string;
 }
 
-const EFFORT_NAMES = ["none","minimal","low","medium","high","xhigh","max"];
-
-function effortIndex(segs: string[]): number {
-  for (let i = segs.length - 1; i > 0; i--) {
-    if (EFFORT_NAMES.includes(segs[i])) return i;
-  }
-  return -1;
-}
-
-function splitEffortSuffix(uid: string): { base: string; effort?: string } {
-  const segs = uid.split("-");
-  const i = effortIndex(segs);
-  if (i === -1) return { base: uid };
-  return { base: [...segs.slice(0, i), ...segs.slice(i + 1)].join("-"), effort: segs[i] };
-}
-
 // field-32 pricing message: #1 type label, #2 price float32, #4 factor float32
 function decodePricing(field32s: Uint8Array[]): CatalogPricing | undefined {
   let p: CatalogPricing | undefined;
@@ -218,7 +208,7 @@ function effortFromLabel(label?: string): string | undefined {
   if (!label) return undefined;
   const l = label.trim().toLowerCase();
   if (l === "no thinking") return "none";
-  return EFFORT_NAMES.includes(l) ? l : undefined;
+  return (EFFORT_LEVELS as readonly string[]).includes(l) ? l : undefined;
 }
 
 function toCatalogEntry(m: Message): CatalogEntry {
@@ -334,7 +324,7 @@ function decodeUsage(buf: Uint8Array): UsageBlock | undefined {
 const ROLE_SOURCE: Record<ChatRole, number> = { user: 1, assistant: 2, tool: 4 };
 
 function encodeToolCallProto(tc: { id: string; name: string; args: string }): Uint8Array {
-  return concatProto([fString(1, tc.id), fString(2, tc.name), fString(3, tc.args)]);
+  return concat(fString(1, tc.id), fString(2, tc.name), fString(3, tc.args));
 }
 
 // Prompt message layout (from live capture):
@@ -353,10 +343,10 @@ function encodeChatPrompt(msg: ChatMessage, system?: string): Uint8Array {
   // field 10 `images` (verified vs chisel live traffic): repeated msg
   //   ImageData { 1 base64_data, 2 mime_type }
   for (const img of msg.images ?? []) {
-    parts.push(fMessage(10, concatProto([fString(1, img.base64), fString(2, img.mimeType)])));
+    parts.push(fMessage(10, concat(fString(1, img.base64), fString(2, img.mimeType))));
   }
   for (const tc of msg.toolCalls ?? []) parts.push(fMessage(6, encodeToolCallProto(tc)));
-  return concatProto(parts);
+  return concat(...parts);
 }
 
 // CompletionConfiguration (field 8):
@@ -366,9 +356,9 @@ function encodeCompletionConfiguration(opts: { maxTokens?: number; temperature?:
   const f64 = (field: number, v: number): Uint8Array => {
     const b = new Uint8Array(8);
     new DataView(b.buffer).setFloat64(0, v, true);
-    return concatProto([new Uint8Array([(field << 3) | 1]), b]);
+    return concat(new Uint8Array([(field << 3) | 1]), b);
   };
-  return concatProto([
+  return concat(
     fVarint(1, 1),
     fVarint(2, opts.maxTokens ?? 64_000),
     fVarint(3, 128_000),
@@ -377,7 +367,7 @@ function encodeCompletionConfiguration(opts: { maxTokens?: number; temperature?:
     fVarint(7, opts.topK ?? 50),
     f64(8, opts.topP ?? 1.0),
     f64(11, 1.0),
-  ]);
+  );
 }
 
 function encodeChatRequest(req: ChatRequest, creds: DevinCredentials, jwt: string): Uint8Array {
@@ -395,13 +385,13 @@ function encodeChatRequest(req: ChatRequest, creds: DevinCredentials, jwt: strin
     sysFolded = true;
   }
   const toolParts = (req.tools ?? []).map((t) =>
-    fMessage(10, concatProto([
+    fMessage(10, concat(
       fString(1, t.name),
       fString(2, t.description),
       fString(3, t.parameters), // already a JSON schema string
-    ])),
+    )),
   );
-  return concatProto([
+  return concat(
     fMessage(1, meta),
     ...promptParts,
     fVarint(7, 5),                               // request_type = CASCADE
@@ -410,7 +400,7 @@ function encodeChatRequest(req: ChatRequest, creds: DevinCredentials, jwt: strin
     fString(16, req.cascadeId ?? randomUUID()),  // cascade_id — always present
     fString(21, req.modelUid),
     fString(22, crypto.randomUUID()),            // prompt_id
-  ]);
+  );
 }
 
 // StopReason enum: 0 UNSPECIFIED→stop, 1 INCOMPLETE→length, 2 STOP_PATTERN→stop,
@@ -438,14 +428,17 @@ export async function* streamChat(
   // `code: unauthenticated` while HTTP is 200, so the transport 401 retry
   // never fires. Re-mint once and replay only when no content was emitted.
   let reminted = false;
+  const remint = async () => {
+    creds.invalidate();
+    ({ jwt, cascadeHost } = await creds.jwt());
+    body = encodeChatRequest(req, creds, jwt);
+    reminted = true;
+  };
   for (;;) {
     const res = await post(cascadeHost, "GetChatMessage", body, jwt, true, req.signal, req.headers).catch(async (e) => {
       if (e.status === 401 && !reminted) {
-        reminted = true;
         log.warn("chat.401_remint", { modelUid: req.modelUid });
-        creds.invalidate();
-        ({ jwt, cascadeHost } = await creds.jwt());
-        body = encodeChatRequest(req, creds, jwt);
+        await remint();
         return post(cascadeHost, "GetChatMessage", body, jwt, true, req.signal, req.headers);
       }
       log.error("chat.post_fail", { modelUid: req.modelUid, err: scrubSecrets(String(e)) });
@@ -467,10 +460,7 @@ export async function* streamChat(
             (code === "unauthenticated" || /internal error/i.test(message))
           ) {
             log.warn("chat.eos_remint", { modelUid: req.modelUid, code });
-            creds.invalidate();
-            ({ jwt, cascadeHost } = await creds.jwt());
-            body = encodeChatRequest(req, creds, jwt);
-            reminted = true;
+            await remint();
             retryAuth = true;
             break;
           }

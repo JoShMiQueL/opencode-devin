@@ -1,6 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
-import { getDevinConfig, type DevinConfig } from "./config.js";
-import { decodeMessage, fString, getString } from "./provider/proto.js";
+import { resolveConfig, resolveFetch, type DevinConfig } from "./config.js";
+import { concat, decodeResponseMessage, fString, getString } from "./provider/proto.js";
+import { jwtExpiryMs, normalizeSessionToken, normalizeWindsurfKey } from "./credentials.js";
+
+export { normalizeSessionToken } from "./credentials.js";
 
 export interface PkcePair {
   verifier: string;
@@ -35,7 +38,7 @@ export function buildAuthorizationUrl(options: {
   manual?: boolean;
   config?: DevinConfig;
 }): string {
-  const config = options.config ?? getDevinConfig();
+  const config = resolveConfig(options.config);
   const standardOAuth = Boolean(config.clientId);
   const url = new URL(standardOAuth ? `${config.authUrl}/oauth/authorize` : `${config.authUrl}/auth/cli/continue`);
   if (options.redirectUri) url.searchParams.set("redirect_uri", options.redirectUri);
@@ -50,31 +53,6 @@ export function buildAuthorizationUrl(options: {
   }
   url.searchParams.set("cli_pkce_marker", "1");
   return url.toString();
-}
-
-function jwtExpiry(token: string): number | undefined {
-  try {
-    const part = token.split(".")[1];
-    if (!part) return undefined;
-    const payload = JSON.parse(Buffer.from(part, "base64url").toString("utf8")) as { exp?: unknown };
-    return typeof payload.exp === "number" ? payload.exp * 1000 - 5 * 60_000 : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-export function normalizeSessionToken(token: string): string {
-  const trimmed = token.trim();
-  if (!trimmed) return trimmed;
-  if (
-    trimmed.startsWith("devin-session-token$") ||
-    trimmed.startsWith("cog_") ||
-    trimmed.startsWith("apk_") ||
-    trimmed.startsWith("apk_user_") ||
-    trimmed.startsWith("sk-ws-") ||
-    trimmed.startsWith("gsk-ws-")
-  ) return trimmed;
-  return `devin-session-token$${trimmed}`;
 }
 
 async function readError(response: Response): Promise<string> {
@@ -96,7 +74,7 @@ function parseTokenBody(data: Record<string, unknown>, config: DevinConfig): Tok
   return {
     accessToken: credential,
     refreshToken: typeof data.refresh_token === "string" ? data.refresh_token : undefined,
-    expiresAt: expiresIn ? Date.now() + expiresIn * 1000 : jwtExpiry(access) ?? Date.now() + 30 * 24 * 3600 * 1000,
+    expiresAt: expiresIn ? Date.now() + expiresIn * 1000 : jwtExpiryMs(access, 5 * 60_000) ?? Date.now() + 30 * 24 * 3600 * 1000,
     accountId: typeof data.account_id === "string" ? data.account_id : undefined,
     enterpriseUrl: typeof data.devin_webapp_host === "string" ? data.devin_webapp_host : config.authUrl,
     raw: data,
@@ -104,28 +82,13 @@ function parseTokenBody(data: Record<string, unknown>, config: DevinConfig): Tok
 }
 
 
-function concatBytes(parts: Uint8Array[]): Uint8Array {
-  const out = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
-  let offset = 0;
-  for (const part of parts) {
-    out.set(part, offset);
-    offset += part.length;
-  }
-  return out;
-}
-
-function normalizeWindsurfKey(raw: string): string {
-  const trimmed = raw.trim();
-  return trimmed.startsWith("gsk-") ? `sk-${trimmed.slice(4)}` : trimmed;
-}
-
 async function exchangeWindsurfCode(options: {
   code: string;
   verifier: string;
   config: DevinConfig;
   fetchImpl: typeof fetch;
 }): Promise<TokenExchangeResult> {
-  const body = concatBytes([fString(1, options.code), fString(2, options.verifier)]);
+  const body = concat(fString(1, options.code), fString(2, options.verifier));
   const response = await options.fetchImpl(`${options.config.cascadeUrl}/exa.seat_management_pb.SeatManagementService/ExchangePKCEAuthorizationCode`, {
     method: "POST",
     headers: {
@@ -138,7 +101,7 @@ async function exchangeWindsurfCode(options: {
   if (!response.ok) {
     throw new Error(`Windsurf PKCE exchange failed: ${await readError(response)}`);
   }
-  const message = decodeMessage(new Uint8Array(await response.arrayBuffer()));
+  const message = await decodeResponseMessage(response);
   const apiKey = normalizeWindsurfKey(getString(message, 1) ?? "");
   if (!apiKey) throw new Error("Windsurf PKCE exchange returned no API key");
   return {
@@ -162,8 +125,8 @@ export async function exchangeAuthorizationCode(options: {
   config?: DevinConfig;
   fetchImpl?: typeof fetch;
 }): Promise<TokenExchangeResult> {
-  const config = options.config ?? getDevinConfig();
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const config = resolveConfig(options.config);
+  const fetchImpl = resolveFetch(options.fetchImpl);
   if (options.code.startsWith("wspkce$")) {
     return exchangeWindsurfCode({
       code: options.code.slice("wspkce$".length),
@@ -221,6 +184,15 @@ export const AUTH_SUCCESS_HTML = `<!doctype html>
 
 const AUTH_ERROR_HTML = (message: string) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Devin authentication failed</title></head><body style="font-family:system-ui;padding:2rem"><h1>Authentication failed</h1><p>${message}</p><p>Return to OpenCode and try again.</p></body></html>`;
 
+
+function authorizationParams(url: URL): { code: string | null; state: string | null; error: string | null } {
+  return {
+    code: url.searchParams.get("code"),
+    state: url.searchParams.get("state"),
+    error: url.searchParams.get("error"),
+  };
+}
+
 export interface BrowserAuthFlow {
   url: string;
   redirectUri: string;
@@ -237,7 +209,7 @@ export async function createBrowserAuthFlow(options: {
   signal?: AbortSignal;
   openBrowser?: boolean;
 } = {}): Promise<BrowserAuthFlow> {
-  const config = options.config ?? getDevinConfig();
+  const config = resolveConfig(options.config);
   const pkce = generatePkce();
   let resolveCallback!: (value: { code: string }) => void;
   let rejectCallback!: (error: Error) => void;
@@ -271,9 +243,7 @@ export async function createBrowserAuthFlow(options: {
     fetch(request) {
       const url = new URL(request.url);
       if (url.pathname !== config.callbackPath) return new Response("Not found", { status: 404 });
-      const error = url.searchParams.get("error");
-      const code = url.searchParams.get("code");
-      const state = url.searchParams.get("state");
+      const { error, code, state } = authorizationParams(url);
       if (error) {
         finish(new Error(`Devin authorization failed: ${error}`));
         return html(AUTH_ERROR_HTML("The authorization request was denied or cancelled."), 400);
@@ -312,8 +282,7 @@ export async function createBrowserAuthFlow(options: {
     wait: () => callbackPromise,
     submit: async (redirect: string) => {
       const url = new URL(redirect);
-      const state = url.searchParams.get("state");
-      const code = url.searchParams.get("code");
+      const { code, state } = authorizationParams(url);
       if (state !== pkce.state) throw new Error("The pasted redirect URL does not match this authorization attempt");
       if (!code) throw new Error("The pasted redirect URL does not contain an authorization code");
       finish(undefined, { code });
@@ -325,7 +294,7 @@ export async function createBrowserAuthFlow(options: {
 }
 
 export function createManualAuthFlow(options: { config?: DevinConfig } = {}) {
-  const config = options.config ?? getDevinConfig();
+  const config = resolveConfig(options.config);
   const pkce = generatePkce();
   return {
     verifier: pkce.verifier,

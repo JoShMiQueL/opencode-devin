@@ -4,13 +4,15 @@
 
 All user-facing text in the plugin is in English.
 
+This rewrite is native-behavior-first: it does not inject hidden instructions, override system prompts, alter model safety behavior, or expose behavior-changing model variants. Authentication, catalog discovery, reasoning effort selection, and streaming are adapted to OpenCode without intentionally changing what the selected Devin model would normally do.
+
 ## Requirements
 
 - Bun 1.4 or newer for development and tests
-- OpenCode 2.x for the primary plugin entrypoint
+- OpenCode 2.x
 - A Devin account with permission to use Devin CLI/chat models
 
-The package root targets the current OpenCode V2 plugin API (`@opencode/plugin`). A best-effort compatibility entrypoint for the classic `@opencode-ai/plugin` hook shape is exported as `opencode-devin/legacy`.
+The package targets only the current OpenCode V2 plugin API (`@opencode/plugin`). It is a clean rewrite rather than a compatibility layer for the previous plugin implementation.
 
 ## Installation
 
@@ -83,6 +85,10 @@ After authentication, the plugin fetches the account-specific model catalog expo
 
 If the catalog cannot be fetched, the plugin publishes conservative `swe-2.1` and `swe-2` fallback entries instead of leaving the provider empty.
 
+## Future exploration, not current scope
+
+An optional "uncensored" or otherwise behavior-altering mode is deliberately **not implemented** in this rewrite. Such a mode would require a separate explicit design and user opt-in because changing instructions or refusal behavior can substantially alter normal API/model behavior. If it is ever explored, it must be isolated from the native provider path and must not affect the default models.
+
 ## Configuration
 
 The defaults work for the production Devin service. These environment variables can override the centralized endpoints and behavior:
@@ -110,7 +116,7 @@ src/oauth-server.ts   Bun.serve loopback callback server, PKCE, state validation
 src/devin-client.ts   token validation/refresh helpers, authenticated fetch, Cascade credential rotation, normalization helpers
 src/config.ts         centralized endpoints and environment overrides
 src/provider/         Connect-RPC/protobuf catalog and streaming language-model implementation
-src/legacy.ts         best-effort classic OpenCode plugin entrypoint
+src/credentials.ts    shared credential-shape and JWT helpers
 ```
 
 ### Important API note
