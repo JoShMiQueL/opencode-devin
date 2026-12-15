@@ -308,11 +308,15 @@ export function createManualAuthFlow(options: { config?: DevinConfig } = {}) {
   };
 }
 
+export function browserCommand(url: string, platform = process.platform): string[] {
+  if (platform === "win32") {
+    // cmd/start treats unescaped `&` in the long PKCE URL as a command separator.
+    return ["rundll32", "url.dll,FileProtocolHandler", url];
+  }
+  if (platform === "darwin") return ["open", url];
+  return ["xdg-open", url];
+}
+
 export function openBrowser(url: string): void {
-  const command = process.platform === "win32"
-    ? ["cmd", "/c", "start", "", url]
-    : process.platform === "darwin"
-      ? ["open", url]
-      : ["xdg-open", url];
-  Bun.spawn(command, { stdout: "ignore", stderr: "ignore", stdin: "ignore" });
+  Bun.spawn(browserCommand(url), { stdout: "ignore", stderr: "ignore", stdin: "ignore" });
 }

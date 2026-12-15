@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import {
   buildAuthorizationUrl,
   createBrowserAuthFlow,
+  browserCommand,
   createManualAuthFlow,
   exchangeAuthorizationCode,
   generatePkce,
@@ -37,6 +38,12 @@ describe("PKCE authorization URL", () => {
     expect(url.searchParams.get("client_id")).toBe("client-123");
     expect(url.searchParams.get("response_type")).toBe("code");
     expect(url.searchParams.get("scope")).toBe("devin");
+  });
+
+
+  test("uses a Windows browser command that preserves query parameters", () => {
+    const url = "https://app.devin.ai/auth/cli/continue?state=one&code_challenge=two";
+    expect(browserCommand(url, "win32")).toEqual(["rundll32", "url.dll,FileProtocolHandler", url]);
   });
 
   test("manual flow marks the URL for headless CLI use", () => {
