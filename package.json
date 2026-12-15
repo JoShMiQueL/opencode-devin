@@ -24,7 +24,9 @@
   "scripts": {
     "build": "bun run scripts/build.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "bun test"
+    "test": "bun test",
+    "prepublishOnly": "bun run typecheck && bun test",
+    "prepack": "bun run build"
   },
   "keywords": [
     "opencode",
