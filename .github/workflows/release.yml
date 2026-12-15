@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Calculate releases without writing tags, releases, or pull requests
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -30,9 +35,20 @@ jobs:
       issues: write
       pull-requests: write
     steps:
-      - name: Run release-please
-        uses: googleapis/release-please-action@v5.0.3
+      - uses: actions/checkout@v7.0.1
         with:
-          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
-          config-file: release-please-config.json
-          manifest-file: .release-please-manifest.json
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: "1.4.4"
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "24"
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Run release-please with compact changelog notes
+        id: release-please
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_PLEASE_DRY_RUN: ${{ inputs['dry-run'] == true }}
+        run: node scripts/release-please-runner.mjs

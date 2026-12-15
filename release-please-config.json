@@ -7,7 +7,7 @@
       "include-component-in-tag": false,
       "include-v-in-tag": true,
       "include-v-in-release-name": true,
-      "changelog-type": "default",
+      "changelog-type": "compact",
       "draft": false,
       "prerelease": false
     }
