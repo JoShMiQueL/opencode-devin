@@ -446,6 +446,7 @@ export async function* streamChat(
     });
 
     let textLen = 0, toolCalls = 0, retryAuth = false;
+    let lastToolId: string | undefined;
     for await (const { flags, payload } of readFrames(res.body!)) {
       if (flags & 0x02) { // EOS trailer — JSON error object when present
         const text = new TextDecoder().decode(payload);
@@ -477,9 +478,13 @@ export async function* streamChat(
       if (think) yield { type: "thinking", text: think };
       for (const tc of getSubMessages(msg, 6)) {
         toolCalls++;
+        const name = getString(tc, 2);
+        const rawId = getString(tc, 1);
+        const id = rawId ?? (!name && lastToolId ? lastToolId : crypto.randomUUID());
+        lastToolId = id;
         const call = {
-          id: getString(tc, 1) ?? crypto.randomUUID(),
-          name: getString(tc, 2),
+          id,
+          name,
           argsDelta: getString(tc, 3),
         };
         log.info("chat.tool_call", { modelUid: req.modelUid, id: call.id, name: call.name });
