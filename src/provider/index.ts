@@ -150,6 +150,18 @@ async function defaultUidFor(family: string, creds: DevinCredentials): Promise<s
   ).modelUid;
 }
 
+async function effortUidFor(family: string, effort: string, creds: DevinCredentials): Promise<string> {
+  const fallback = withEffortSuffix(family, effort);
+  try {
+    const entries = await catalogFor(creds);
+    const exact = entries.find((e) => !e.disabled && e.baseModelUid === family && e.effortLevel === effort);
+    return exact?.modelUid ?? fallback;
+  } catch (error) {
+    log.warn("model.effort_uid_fail", { family, effort, err: String(error) });
+    return fallback;
+  }
+}
+
 export class CascadeLanguageModel {
   readonly specificationVersion = "v3";
   readonly provider = "devin";
@@ -312,7 +324,7 @@ export class CascadeLanguageModel {
       this.effort;
     let modelUid: string;
     if (effort) {
-      modelUid = withEffortSuffix(this.modelId, effort);
+      modelUid = await effortUidFor(this.modelId, effort, this.creds);
     } else if (effortIndex(this.modelId.split("-")) !== -1) {
       // Already an exact catalog uid (e.g. swe-2-high via -m).
       modelUid = this.modelId;
