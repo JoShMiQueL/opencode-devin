@@ -1,0 +1,66 @@
+{
+  "name": "opencode-devin",
+  "version": "3.0.0",
+  "description": "Devin (Cognition AI) provider plugin for OpenCode with browser and manual authentication",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./provider": {
+      "types": "./dist/provider/index.d.ts",
+      "import": "./dist/provider/index.js"
+    },
+    "./legacy": {
+      "types": "./dist/legacy.d.ts",
+      "import": "./dist/legacy.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "README.md",
+    "LICENSE",
+    "dist"
+  ],
+  "scripts": {
+    "build": "bun run scripts/build.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "bun test"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "devin",
+    "cognition-ai",
+    "oauth",
+    "pkce"
+  ],
+  "license": "MIT",
+  "author": {
+    "name": "JoShMiQueL",
+    "email": "joshmiquel.cs@gmail.com"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JoShMiQueL/opencode-devin.git"
+  },
+  "homepage": "https://github.com/JoShMiQueL/opencode-devin#readme",
+  "bugs": {
+    "url": "https://github.com/JoShMiQueL/opencode-devin/issues"
+  },
+  "dependencies": {
+    "@opencode/plugin": "2.5.1"
+  },
+  "devDependencies": {
+    "@ai-sdk/provider": "3.0.19",
+    "@opencode-ai/plugin": "1.19.6",
+    "@types/bun": "1.4.5",
+    "typescript": "7.0.2"
+  },
+  "engines": {
+    "bun": ">=1.4.0"
+  }
+}
