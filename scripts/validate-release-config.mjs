@@ -27,6 +27,9 @@ if (rootPackage?.["release-type"] !== "node") {
 if (rootPackage?.["include-component-in-tag"] !== false) {
   errors.push("include-component-in-tag must be false so tags stay in the vX.Y.Z form");
 }
+if (rootPackage?.["changelog-type"] !== "compact") {
+  errors.push("changelog-type must be 'compact' so the custom release-please runner owns release notes");
+}
 if (!semver.test(pkg.version ?? "")) {
   errors.push(`package.json version is not valid semver: ${pkg.version ?? "<missing>"}`);
 }
