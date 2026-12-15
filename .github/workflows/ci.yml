@@ -15,13 +15,13 @@ concurrency:
 
 jobs:
   verify:
-    name: verify
+    name: ci / verify
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@v7.0.1
+      - uses: oven-sh/setup-bun@v2.2.0
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.4.5"
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run build
@@ -29,16 +29,16 @@ jobs:
         run: npm pack --dry-run
 
   test:
-    name: test (${{ matrix.os }})
+    name: ci / test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2022]
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@v7.0.1
+      - uses: oven-sh/setup-bun@v2.2.0
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.4.5"
       - run: bun install --frozen-lockfile
       - run: bun test

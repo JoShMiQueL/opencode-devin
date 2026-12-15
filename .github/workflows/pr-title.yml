@@ -9,10 +9,10 @@ permissions:
 
 jobs:
   conventional-title:
-    name: conventional-title
+    name: pr-title / conventional-title
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - name: Validate conventional PR title
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
