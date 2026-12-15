@@ -1,6 +1,6 @@
 {
   "name": "opencode-devin",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "Devin (Cognition AI) provider plugin for OpenCode with browser and manual authentication",
   "type": "module",
   "main": "./dist/index.js",
