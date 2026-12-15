@@ -104,7 +104,7 @@ describe("token exchange", () => {
       fetchImpl,
     });
     expect(calls[0]?.url).toBe("https://api.devin.ai/auth/cli/token");
-    expect(calls[0]?.body.code_verifier).toBe("verifier");
+    expect(calls[0]?.body).toEqual({ code: "code", code_verifier: "verifier" });
     expect(result.accessToken).toBe("devin-session-token$header.payload.signature");
   });
 

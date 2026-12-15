@@ -138,7 +138,6 @@ export async function exchangeAuthorizationCode(options: {
   const body = {
     code: options.code,
     code_verifier: options.verifier,
-    ...(options.redirectUri ? { redirect_uri: options.redirectUri } : {}),
   };
   const headers = { accept: "application/json", "content-type": "application/json" };
 
@@ -150,6 +149,7 @@ export async function exchangeAuthorizationCode(options: {
         grant_type: "authorization_code",
         client_id: config.clientId,
         ...body,
+        ...(options.redirectUri ? { redirect_uri: options.redirectUri } : {}),
       }),
     });
     if (!response.ok) throw new Error(`Devin OAuth token exchange failed: ${await readError(response)}`);
