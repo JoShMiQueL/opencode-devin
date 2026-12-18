@@ -114,6 +114,39 @@ describe("compact changelog notes", () => {
     expect(body).not.toContain("[@Nasus20202]");
   });
 
+  test("reproduces the published v3.0.1 release body byte-for-byte", () => {
+    // The v3.0.1 GitHub Release was published by the stock release-please
+    // action. The compact generator must reproduce that exact body so a
+    // future release created through the custom runner stays consistent
+    // with the already-published one.
+    const body = renderCompactNotes([
+      commit({
+        sha: sha53,
+        type: "fix",
+        bareMessage: "join tool-call argument fragments to their call",
+        pullRequest: { number: 53 },
+        author: { username: "JoShMiQueL" },
+      }),
+      commit({
+        sha: sha54,
+        type: "fix",
+        bareMessage: "resolve effort variants through the catalog",
+        pullRequest: { number: 54 },
+        author: { username: "JoShMiQueL" },
+      }),
+    ], noteOptions, new Map([
+      [sha53, ["JoShMiQueL", "Nasus20202"]],
+      [sha54, ["JoShMiQueL"]],
+    ]));
+
+    expect(body).toBe(`## [3.0.1](https://github.com/JoShMiQueL/opencode-devin/compare/v3.0.0...v3.0.1) (2026-12-15)
+
+### Bug Fixes
+
+* join tool-call argument fragments to their call by @JoShMiQueL and @Nasus20202 in [#53](https://github.com/JoShMiQueL/opencode-devin/pull/53)
+* resolve effort variants through the catalog by @JoShMiQueL in [#54](https://github.com/JoShMiQueL/opencode-devin/pull/54)`);
+  });
+
   test("release-please can parse compact notes back out of a release pull request body", () => {
     const notes = renderCompactNotes([
       commit({
